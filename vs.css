@@ -1,0 +1,121 @@
+        @import url('assets/fonts/google/fira-code.css');
+        
+        body {
+            font-family: 'Inter', sans-serif;
+        }
+        .code-font {
+            font-family: 'Fira Code', monospace;
+        }
+        /* Custom scrollbars */
+        ::-webkit-scrollbar {
+            width: 6px;
+            height: 6px;
+        }
+        ::-webkit-scrollbar-track {
+            background: #18181b;
+        }
+        ::-webkit-scrollbar-thumb {
+            background: #3f3f46;
+            border-radius: 3px;
+        }
+        ::-webkit-scrollbar-thumb:hover {
+            background: #52525b;
+        }
+        /* Grid viewport background */
+        .grid-bg {
+            background-color: #121214;
+            background-image: 
+                linear-gradient(to right, #1f1f23 1px, transparent 1px),
+                linear-gradient(to bottom, #1f1f23 1px, transparent 1px);
+            background-size: 20px 20px;
+        }
+        /* Highlight selection on canvas path */
+        .canvas-selected {
+            stroke: #10b981 !important;
+            stroke-width: 3px !important;
+            stroke-dasharray: 6, 4;
+            animation: stroke-dash 20s linear infinite;
+        }
+        @keyframes stroke-dash {
+            to {
+                stroke-dashoffset: -1000;
+            }
+        }
+        .node-handle {
+            fill: #ef4444;
+            stroke: #ffffff;
+            stroke-width: 2px;
+            cursor: move;
+            filter: drop-shadow(0px 2px 4px rgba(0,0,0,0.5));
+            transition: fill 0.15s, r 0.15s;
+            pointer-events: auto !important; /* Enable mouse actions on handles inside overlay */
+        }
+        .node-handle:hover {
+            fill: #fbbf24;
+            r: 8px;
+        }
+        .node-handle.selected-node {
+            fill: #06b6d4 !important; /* Visual indicator for selected node handle */
+            stroke: #ffffff !important;
+            stroke-width: 3px !important;
+            r: 8.5px !important;
+        }
+        .layer-item:hover .layer-actions {
+            opacity: 1;
+        }
+        /* Pen Tool Temp Drawing Point */
+        .drawing-indicator {
+            fill: #10b981;
+            stroke: #ffffff;
+            stroke-width: 2px;
+        }
+        .drawing-preview-line {
+            stroke: #10b981;
+            stroke-width: 2px;
+            stroke-dasharray: 4, 4;
+            pointer-events: none;
+        }
+        /* Bezier control point handles (secondary) */
+        .control-handle {
+            fill: #38bdf8;
+            stroke: #ffffff;
+            stroke-width: 1.5px;
+            cursor: move;
+            filter: drop-shadow(0px 1px 2px rgba(0,0,0,0.5));
+            pointer-events: auto !important;
+            transition: fill 0.15s;
+        }
+        .control-handle:hover { fill: #7dd3fc; }
+        .control-line {
+            stroke: #38bdf8;
+            stroke-width: 1px;
+            stroke-dasharray: 3, 3;
+            opacity: 0.7;
+            pointer-events: none;
+        }
+        /* Canvas / artboard selection frame + resize squares */
+        .canvas-frame {
+            fill: none;
+            stroke: #10b981;
+            stroke-width: 1.5px;
+            stroke-dasharray: 8 5;
+            opacity: 0.85;
+            pointer-events: none;
+            vector-effect: non-scaling-stroke;
+        }
+        .canvas-handle {
+            fill: #10b981;
+            stroke: #04231b;
+            stroke-width: 1.5px;
+            pointer-events: auto !important;
+        }
+        .canvas-handle:hover { fill: #34d399; }
+        .multi-frame {
+            fill: none;
+            stroke: #22d3ee;
+            stroke-width: 1.5px;
+            stroke-dasharray: 6 4;
+            opacity: 0.9;
+            pointer-events: none;
+            vector-effect: non-scaling-stroke;
+        }
