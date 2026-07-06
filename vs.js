@@ -88,8 +88,6 @@
     }
     const btnUndo = document.getElementById('action-undo');
     const btnRedo = document.getElementById('action-redo');
-    const toastEl = document.getElementById('toast');
-    const toastMsg = document.getElementById('toast-message');
 
     const selectionPlaceholder = document.getElementById('selection-placeholder');
     const propertiesCard = document.getElementById('properties-card');
@@ -119,12 +117,7 @@
     function showModeNotice() { if (!modeHintsHidden()) document.getElementById('mode-notice-bar').classList.remove('hidden'); }
 
     function getSvg() { return svgSandbox.querySelector('svg'); }
-    function showToast(msg) {
-        toastMsg.innerText = msg;
-        toastEl.classList.remove('hidden');
-        clearTimeout(showToast._t);
-        showToast._t = setTimeout(() => toastEl.classList.add('hidden'), 2600);
-    }
+    function showToast() {}
     function generateId() { return 'layer-' + Math.random().toString(36).substr(2, 9); }
 
     // =============================================================
@@ -420,6 +413,7 @@
             this.redo = [];
             documentDirty = true;
             this.updateButtons();
+            AutoSave.scheduleSave();
         },
         begin() { this.pending = this.snap(); },      // drag start
         commit() {                                    // drag end
@@ -429,6 +423,7 @@
                 this.redo = [];
                 documentDirty = true;
                 this.updateButtons();
+                AutoSave.scheduleSave();
             }
             this.pending = null;
         },
@@ -438,6 +433,7 @@
             this.restore(this.undo.pop());
             documentDirty = true;
             showToast('Action undone');
+            AutoSave.scheduleSave();
         },
         redoAction() {
             if (!this.redo.length) return;
@@ -445,6 +441,7 @@
             this.restore(this.redo.pop());
             documentDirty = true;
             showToast('Action redone');
+            AutoSave.scheduleSave();
         },
         restore(state) {
             const svg = getSvg(); if (!svg) return;
@@ -473,6 +470,104 @@
     };
 
     // =============================================================
+    //  AUTOSAVE  (IndexedDB persistence)
+    // =============================================================
+    const AutoSave = {
+        db: null,
+        DB_NAME: 'VectoSculptAutosave',
+        STORE: 'saves',
+        VERSION: 1,
+        sessionId: null,
+        _pending: false,
+        _timer: null,
+
+        open() {
+            return new Promise((resolve, reject) => {
+                const req = indexedDB.open(this.DB_NAME, this.VERSION);
+                req.onupgradeneeded = (e) => {
+                    const db = e.target.result;
+                    if (!db.objectStoreNames.contains(this.STORE)) {
+                        db.createObjectStore(this.STORE, { keyPath: 'id' });
+                    }
+                };
+                req.onsuccess = (e) => { this.db = e.target.result; resolve(this.db); };
+                req.onerror = () => reject(req.error);
+            });
+        },
+
+        async ensureDb() {
+            if (!this.db) await this.open();
+            return this.db;
+        },
+
+        newSession() {
+            this.sessionId = 'save-' + Date.now() + '-' + Math.random().toString(36).substr(2, 6);
+        },
+
+        scheduleSave() {
+            if (!this.sessionId) return;
+            if (this._timer) clearTimeout(this._timer);
+            this._timer = setTimeout(() => this._doSave(), 800);
+        },
+
+        async _doSave() {
+            const svg = getSvg();
+            if (!svg) return;
+            try {
+                const db = await this.ensureDb();
+                const svgString = new XMLSerializer().serializeToString(svg);
+                const record = {
+                    id: this.sessionId,
+                    svg: svgString,
+                    timestamp: Date.now()
+                };
+                const tx = db.transaction(this.STORE, 'readwrite');
+                tx.objectStore(this.STORE).put(record);
+                this._showIndicator();
+            } catch (_) {}
+        },
+
+        _indicatorTimer: null,
+        _showIndicator() {
+            const el = document.getElementById('autosave-indicator');
+            if (!el) return;
+            el.classList.remove('hidden');
+            el.classList.remove('opacity-0');
+            el.classList.add('opacity-100');
+            clearTimeout(this._indicatorTimer);
+            this._indicatorTimer = setTimeout(() => {
+                el.classList.remove('opacity-100');
+                el.classList.add('opacity-0');
+                setTimeout(() => el.classList.add('hidden'), 500);
+            }, 2000);
+        },
+
+        async getAll() {
+            try {
+                const db = await this.ensureDb();
+                return new Promise((resolve, reject) => {
+                    const tx = db.transaction(this.STORE, 'readonly');
+                    const req = tx.objectStore(this.STORE).getAll();
+                    req.onsuccess = () => resolve(req.result.sort((a, b) => b.timestamp - a.timestamp));
+                    req.onerror = () => reject(req.error);
+                });
+            } catch (_) { return []; }
+        },
+
+        async deleteEntry(id) {
+            try {
+                const db = await this.ensureDb();
+                const tx = db.transaction(this.STORE, 'readwrite');
+                tx.objectStore(this.STORE).delete(id);
+            } catch (_) {}
+        },
+
+        async deleteCurrentSession() {
+            if (this.sessionId) await this.deleteEntry(this.sessionId);
+        }
+    };
+
+    // =============================================================
     //  LOADING / SPAWNING
     // =============================================================
     // ---------- Theme (light / dark) ----------
@@ -494,7 +589,13 @@
     // The <head> script already set the root class from storage; just sync the button.
     function initTheme() { applyTheme(currentTheme()); }
 
-    window.onload = function () { initTheme(); registerGlobalEvents(); setupDragAndDrop(); };
+    window.onload = function () {
+        initTheme(); registerGlobalEvents(); setupDragAndDrop();
+        AutoSave.open().then(() => checkSavedOnSplash()).catch(() => {});
+        document.getElementById('btn-continue-saved').addEventListener('click', openSavedPanel);
+        document.getElementById('btn-open-saved-top').addEventListener('click', openSavedPanel);
+        document.getElementById('saved-panel-close').addEventListener('click', closeSavedPanel);
+    };
 
     function normalizeAllPaths() {
         const svg = getSvg(); if (!svg) return;
@@ -504,7 +605,7 @@
         });
     }
 
-    function injectSvgData(rawSvgString) {
+    function injectSvgData(rawSvgString, resumeSessionId) {
         svgSandbox.innerHTML = '';
         selectedPath = null; selectedHandle = null; canvasSelected = false; selection = [];
         hideCanvasPanel(); hideMultiPanel();
@@ -538,8 +639,15 @@
 
         landingSplash.classList.add('hidden');
         syncCanvasDataUI();
-        resetZoom();
+        requestAnimationFrame(zoomToFit);
         HistoryManager.reset();
+
+        if (resumeSessionId) {
+            AutoSave.sessionId = resumeSessionId;
+        } else {
+            AutoSave.newSession();
+        }
+        AutoSave.scheduleSave();
     }
 
     function convertPolygonToPath(polygonEl) {
@@ -578,8 +686,10 @@
         clearHandlesOverlay();
         ensureSvg();               // creates a blank 500×500 canvas + hides the splash
         syncCanvasDataUI();
-        resetZoom();
+        zoomToFit();
         HistoryManager.reset();
+        AutoSave.newSession();
+        AutoSave.scheduleSave();
         showToast('New blank artboard ready');
     }
 
@@ -2455,4 +2565,82 @@
             showToast('Demo shapes loaded');
         });
     }
+    // =============================================================
+    //  SAVED IMAGES PANEL
+    // =============================================================
+    async function openSavedPanel() {
+        const panel = document.getElementById('saved-panel');
+        const grid = document.getElementById('saved-grid');
+        const empty = document.getElementById('saved-empty');
+        grid.innerHTML = '';
+        panel.classList.remove('hidden');
+
+        const saves = await AutoSave.getAll();
+        if (!saves.length) {
+            empty.classList.remove('hidden');
+            grid.classList.add('hidden');
+            return;
+        }
+        empty.classList.add('hidden');
+        grid.classList.remove('hidden');
+
+        saves.forEach(entry => {
+            const card = document.createElement('div');
+            card.className = 'saved-card group relative bg-zinc-800/60 border border-zinc-700/50 rounded-xl overflow-hidden cursor-pointer hover:border-emerald-500/60 transition-all';
+            const preview = document.createElement('div');
+            preview.className = 'w-full h-32 flex items-center justify-center p-2 bg-zinc-900/40';
+            preview.innerHTML = entry.svg;
+            const svgEl = preview.querySelector('svg');
+            if (svgEl) {
+                svgEl.style.maxWidth = '100%';
+                svgEl.style.maxHeight = '100%';
+                svgEl.style.width = 'auto';
+                svgEl.style.height = 'auto';
+                svgEl.removeAttribute('width');
+                svgEl.removeAttribute('height');
+            }
+
+            const info = document.createElement('div');
+            info.className = 'px-2.5 py-2 border-t border-zinc-700/40';
+            const d = new Date(entry.timestamp);
+            info.innerHTML = `<p class="text-[10px] text-zinc-400 truncate">${d.toLocaleDateString()} ${d.toLocaleTimeString([], {hour:'2-digit', minute:'2-digit'})}</p>`;
+
+            const deleteBtn = document.createElement('button');
+            deleteBtn.className = 'absolute top-1.5 right-1.5 w-6 h-6 bg-red-600/90 hover:bg-red-500 text-white rounded-full flex items-center justify-center opacity-0 group-hover:opacity-100 transition-opacity text-xs';
+            deleteBtn.innerHTML = '<i class="fa-solid fa-trash-can text-[10px]"></i>';
+            deleteBtn.title = 'Delete this save';
+            deleteBtn.addEventListener('click', async (e) => {
+                e.stopPropagation();
+                await AutoSave.deleteEntry(entry.id);
+                card.remove();
+                const remaining = grid.querySelectorAll('.saved-card');
+                if (!remaining.length) { empty.classList.remove('hidden'); grid.classList.add('hidden'); }
+                showToast('Saved image deleted');
+            });
+
+            card.appendChild(preview);
+            card.appendChild(info);
+            card.appendChild(deleteBtn);
+            card.addEventListener('click', () => {
+                closeSavedPanel();
+                injectSvgData(entry.svg, entry.id);
+                showToast('Resumed saved image');
+            });
+            grid.appendChild(card);
+        });
+    }
+
+    function closeSavedPanel() {
+        document.getElementById('saved-panel').classList.add('hidden');
+    }
+
+    async function checkSavedOnSplash() {
+        try {
+            const saves = await AutoSave.getAll();
+            const btn = document.getElementById('btn-continue-saved');
+            if (saves.length > 0) btn.classList.remove('hidden');
+            else btn.classList.add('hidden');
+        } catch (_) {}
+    }
+
     function loadSvgFile(file) { const r = new FileReader(); r.onload = (e) => injectSvgData(e.target.result); r.readAsText(file); }

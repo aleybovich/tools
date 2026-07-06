@@ -282,13 +282,11 @@
             </div>
         </div>
         
-        <!-- Status Notification Bubble -->
-        <div id="toast" class="hidden bg-emerald-500/10 border border-emerald-500/20 text-emerald-400 text-xs px-3 py-1.5 rounded-full flex items-center gap-2 transition-all duration-300">
-            <span class="relative flex h-2 w-2">
-                <span class="animate-ping absolute inline-flex h-full w-full rounded-full bg-emerald-400 opacity-75"></span>
-                <span class="relative inline-flex rounded-full h-2 w-2 bg-emerald-500"></span>
-            </span>
-            <span id="toast-message">File uploaded successfully</span>
+
+        <!-- Autosave status indicator -->
+        <div id="autosave-indicator" class="hidden text-[10px] text-zinc-500 flex items-center gap-1.5 transition-opacity duration-500 opacity-0">
+            <i id="autosave-icon" class="fa-solid fa-circle-check text-emerald-500"></i>
+            <span id="autosave-label">Saved</span>
         </div>
 
         <div class="flex items-center gap-3">
@@ -302,6 +300,9 @@
             </button>
             <button id="btn-new-image-top" class="px-3.5 py-1.5 bg-zinc-800 hover:bg-zinc-700 text-zinc-200 text-xs font-semibold rounded-lg transition flex items-center gap-1.5" title="Start a fresh blank artboard">
                 <i class="fa-solid fa-file text-zinc-400"></i> New Image
+            </button>
+            <button id="btn-open-saved-top" class="px-3.5 py-1.5 bg-zinc-800 hover:bg-zinc-700 text-zinc-200 text-xs font-semibold rounded-lg transition flex items-center gap-1.5" title="Open a previously saved image">
+                <i class="fa-solid fa-clock-rotate-left text-amber-400"></i> Open Saved
             </button>
             <button onclick="document.getElementById('svg-import').click()" class="px-3.5 py-1.5 bg-zinc-800 hover:bg-zinc-700 text-zinc-200 text-xs font-semibold rounded-lg transition flex items-center gap-1.5">
                 <i class="fa-solid fa-file-import text-zinc-400"></i> Open SVG
@@ -450,6 +451,28 @@
                         <button id="btn-starter-shape" class="px-3.5 py-1.5 bg-zinc-800 hover:bg-zinc-700 text-zinc-200 text-xs font-semibold rounded-lg transition flex items-center gap-1.5">
                             <i class="fa-solid fa-shapes"></i> Load Demo Shapes
                         </button>
+                        <button id="btn-continue-saved" class="hidden px-3.5 py-1.5 bg-amber-600 hover:bg-amber-500 text-white text-xs font-semibold rounded-lg transition flex items-center gap-1.5">
+                            <i class="fa-solid fa-clock-rotate-left"></i> Continue Saved
+                        </button>
+                    </div>
+                </div>
+
+                <!-- Saved Images Panel (overlay) -->
+                <div id="saved-panel" class="hidden absolute inset-0 z-30 flex items-center justify-center bg-zinc-950/70 backdrop-blur-sm">
+                    <div class="relative w-full max-w-lg max-h-[80vh] bg-zinc-900 border border-zinc-700/60 rounded-2xl shadow-2xl flex flex-col overflow-hidden">
+                        <div class="flex items-center justify-between px-5 py-3.5 border-b border-zinc-800">
+                            <h3 class="text-sm font-semibold text-zinc-200 flex items-center gap-2"><i class="fa-solid fa-clock-rotate-left text-amber-500"></i> Saved Images</h3>
+                            <button id="saved-panel-close" class="w-7 h-7 rounded-lg bg-zinc-800 hover:bg-zinc-700 text-zinc-400 hover:text-zinc-200 flex items-center justify-center transition">
+                                <i class="fa-solid fa-xmark text-xs"></i>
+                            </button>
+                        </div>
+                        <div class="flex-1 overflow-y-auto p-4">
+                            <div id="saved-grid" class="grid grid-cols-2 sm:grid-cols-3 gap-3"></div>
+                            <div id="saved-empty" class="hidden text-center py-10">
+                                <i class="fa-solid fa-box-open text-2xl text-zinc-600 mb-2"></i>
+                                <p class="text-xs text-zinc-500">No saved images yet.</p>
+                            </div>
+                        </div>
                     </div>
                 </div>
 
