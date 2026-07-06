@@ -5,7 +5,7 @@ WORKDIR /usr/src/app
 COPY go.mod ./
 RUN go mod download && go mod verify
 COPY main.go ./
-COPY vectosculpt_studio_pro.html vs.css vs.js ./
+COPY vectosculpt_studio_pro.html vs.css vs.js help.js ./
 COPY assets ./assets
 RUN CGO_ENABLED=0 go build -v -o /run-app .
 

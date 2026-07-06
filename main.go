@@ -7,7 +7,7 @@ import (
 	"os"
 )
 
-//go:embed vectosculpt_studio_pro.html vs.css vs.js assets
+//go:embed vectosculpt_studio_pro.html vs.css vs.js help.js assets
 var embeddedFiles embed.FS
 
 func main() {
