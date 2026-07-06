@@ -9,6 +9,18 @@
     <script src="assets/js/marked/12.0.0/marked.min.js"></script>
     <link href="assets/css/font-awesome/6.4.0/all.min.css" rel="stylesheet">
     <link href="vs.css" rel="stylesheet">
+    <script>
+        // Apply the saved theme before first paint so there's no flash of the
+        // wrong colors. Default is light; dark is remembered once chosen.
+        (function () {
+            try {
+                var t = localStorage.getItem('vs_theme') === 'dark' ? 'dark' : 'light';
+                document.documentElement.classList.add('theme-' + t);
+            } catch (_) {
+                document.documentElement.classList.add('theme-light');
+            }
+        })();
+    </script>
 </head>
 <body class="bg-zinc-950 text-zinc-100 overflow-hidden h-screen flex flex-col">
 
@@ -296,6 +308,9 @@
             </button>
             <button id="btn-export" class="bg-emerald-500 hover:bg-emerald-400 text-zinc-950 text-xs font-semibold px-4 py-1.5 rounded-lg transition shadow-lg shadow-emerald-500/10 flex items-center gap-1.5">
                 <i class="fa-solid fa-cloud-arrow-down"></i> Export
+            </button>
+            <button id="btn-theme-toggle" class="w-8 h-8 rounded-lg bg-zinc-800 hover:bg-zinc-700 text-zinc-300 hover:text-zinc-100 transition flex items-center justify-center shrink-0" title="Switch to dark theme" aria-label="Toggle light / dark theme">
+                <i id="theme-toggle-icon" class="fa-solid fa-moon"></i>
             </button>
         </div>
     </header>

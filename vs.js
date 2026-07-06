@@ -474,7 +474,26 @@
     // =============================================================
     //  LOADING / SPAWNING
     // =============================================================
-    window.onload = function () { registerGlobalEvents(); setupDragAndDrop(); };
+    // ---------- Theme (light / dark) ----------
+    function currentTheme() {
+        return document.documentElement.classList.contains('theme-dark') ? 'dark' : 'light';
+    }
+    function applyTheme(theme) {
+        const root = document.documentElement;
+        root.classList.toggle('theme-dark', theme === 'dark');
+        root.classList.toggle('theme-light', theme !== 'dark');
+        // Show the icon of the theme you can switch TO: a moon while light, a sun while dark.
+        const icon = document.getElementById('theme-toggle-icon');
+        if (icon) icon.className = 'fa-solid ' + (theme === 'dark' ? 'fa-sun' : 'fa-moon');
+        const btn = document.getElementById('btn-theme-toggle');
+        if (btn) btn.title = theme === 'dark' ? 'Switch to light theme' : 'Switch to dark theme';
+        try { localStorage.setItem('vs_theme', theme); } catch (_) {}
+    }
+    function toggleTheme() { applyTheme(currentTheme() === 'dark' ? 'light' : 'dark'); }
+    // The <head> script already set the root class from storage; just sync the button.
+    function initTheme() { applyTheme(currentTheme()); }
+
+    window.onload = function () { initTheme(); registerGlobalEvents(); setupDragAndDrop(); };
 
     function normalizeAllPaths() {
         const svg = getSvg(); if (!svg) return;
@@ -2089,6 +2108,9 @@
         // Tabs
         document.getElementById('tab-btn-properties').addEventListener('click', () => toggleEditorTab('properties'));
         document.getElementById('tab-btn-code').addEventListener('click', () => toggleEditorTab('code'));
+
+        // Theme toggle (sun / moon, top-right)
+        document.getElementById('btn-theme-toggle').addEventListener('click', toggleTheme);
 
         // Utility toggles
         document.getElementById('grid-toggle').addEventListener('change', (e) => {

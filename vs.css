@@ -227,3 +227,105 @@
             white-space: nowrap;
             box-shadow: 0 1px 0 rgba(0,0,0,0.3);
         }
+
+        /* =====================================================================
+           LIGHT THEME
+           The markup carries a hardcoded dark (zinc) palette via Tailwind
+           utilities. Rather than rewrite every element, `html.theme-light`
+           re-maps the specific zinc utilities in use to a light palette. The
+           parent selector out-specifies the single-class Tailwind rules, so no
+           !important is needed. Emerald accents are kept; only a couple of
+           accent text colors are darkened so they stay legible on light.
+           ===================================================================== */
+
+        /* Backgrounds (dark -> light) */
+        html.theme-light .bg-zinc-950 { background-color: #f4f4f5; }
+        html.theme-light .bg-zinc-950\/80 { background-color: rgb(244 244 245 / 0.85); }
+        html.theme-light .bg-zinc-950\/40 { background-color: rgb(244 244 245 / 0.6); }
+        html.theme-light .bg-zinc-950\/20 { background-color: rgb(244 244 245 / 0.5); }
+        html.theme-light .bg-zinc-950\/10 { background-color: rgb(244 244 245 / 0.4); }
+        html.theme-light .bg-zinc-900 { background-color: #ffffff; }
+        html.theme-light .bg-zinc-900\/95 { background-color: rgb(255 255 255 / 0.95); }
+        html.theme-light .bg-zinc-900\/80 { background-color: rgb(255 255 255 / 0.88); }
+        html.theme-light .bg-zinc-900\/60 { background-color: rgb(255 255 255 / 0.72); }
+        html.theme-light .bg-zinc-900\/50 { background-color: rgb(255 255 255 / 0.75); }
+        html.theme-light .bg-zinc-900\/40 { background-color: rgb(255 255 255 / 0.7); }
+        html.theme-light .bg-zinc-900\/30 { background-color: rgb(244 244 245 / 0.55); }
+        html.theme-light .bg-zinc-800 { background-color: #e4e4e7; }
+        html.theme-light .bg-zinc-800\/60 { background-color: rgb(228 228 231 / 0.7); }
+        html.theme-light .bg-zinc-800\/50 { background-color: rgb(228 228 231 / 0.6); }
+        html.theme-light .bg-zinc-800\/30 { background-color: rgb(228 228 231 / 0.5); }
+        html.theme-light .bg-zinc-700 { background-color: #d4d4d8; }
+
+        /* Text (dark -> light) */
+        html.theme-light .text-zinc-100 { color: #18181b; }
+        html.theme-light .text-zinc-200 { color: #27272a; }
+        html.theme-light .text-zinc-300 { color: #3f3f46; }
+        html.theme-light .text-zinc-400 { color: #52525b; }
+        html.theme-light .text-zinc-500 { color: #71717a; }
+        html.theme-light .text-zinc-600 { color: #a1a1aa; }
+
+        /* Borders (dark -> light) */
+        html.theme-light .border-zinc-900 { border-color: #e4e4e7; }
+        html.theme-light .border-zinc-800 { border-color: #e4e4e7; }
+        html.theme-light .border-zinc-800\/80 { border-color: rgb(228 228 231 / 0.8); }
+        html.theme-light .border-zinc-800\/60 { border-color: rgb(228 228 231 / 0.7); }
+        html.theme-light .border-zinc-800\/40 { border-color: rgb(228 228 231 / 0.6); }
+        html.theme-light .border-zinc-700 { border-color: #d4d4d8; }
+        html.theme-light .border-zinc-700\/60 { border-color: rgb(212 212 216 / 0.7); }
+        html.theme-light .border-zinc-700\/30 { border-color: rgb(212 212 216 / 0.5); }
+
+        /* Hover states */
+        html.theme-light .hover\:bg-zinc-700:hover { background-color: #d4d4d8; }
+        html.theme-light .hover\:bg-zinc-800:hover { background-color: #e4e4e7; }
+        html.theme-light .hover\:bg-zinc-800\/50:hover { background-color: rgb(228 228 231 / 0.6); }
+        html.theme-light .hover\:bg-zinc-800\/60:hover { background-color: rgb(228 228 231 / 0.7); }
+        html.theme-light .hover\:bg-zinc-800\/30:hover { background-color: rgb(228 228 231 / 0.5); }
+        html.theme-light .hover\:text-zinc-100:hover { color: #18181b; }
+        html.theme-light .hover\:text-zinc-200:hover { color: #27272a; }
+
+        /* Accent text — darkened just enough to stay legible on light panels */
+        html.theme-light .text-emerald-400,
+        html.theme-light .text-emerald-500 { color: #047857; }
+        html.theme-light .text-red-400 { color: #dc2626; }
+
+        /* Viewport grid */
+        html.theme-light .grid-bg {
+            background-color: #ffffff;
+            background-image:
+                linear-gradient(to right, #e6e6ea 1px, transparent 1px),
+                linear-gradient(to bottom, #e6e6ea 1px, transparent 1px);
+        }
+        /* Artboard behind the loaded SVG — keep it white for contrast */
+        html.theme-light #svg-sandbox { background-color: #ffffff; }
+        /* Raw-code editor: emerald-400 on near-black is unreadable on light */
+        html.theme-light #live-code-inspector { background-color: #f8f8f9; color: #047857; }
+
+        /* Scrollbars */
+        html.theme-light ::-webkit-scrollbar-track { background: #e4e4e7; }
+        html.theme-light ::-webkit-scrollbar-thumb { background: #c4c4cc; }
+        html.theme-light ::-webkit-scrollbar-thumb:hover { background: #a1a1aa; }
+
+        /* Help modal prose */
+        html.theme-light .help-prose { color: #3f3f46; }
+        html.theme-light .help-prose h1 { color: #18181b; }
+        html.theme-light .help-prose h2 { color: #059669; border-bottom-color: #e4e4e7; }
+        html.theme-light .help-prose h3 { color: #27272a; }
+        html.theme-light .help-prose strong { color: #18181b; }
+        html.theme-light .help-prose a { color: #059669; }
+        html.theme-light .help-prose hr { border-top-color: #e4e4e7; }
+        html.theme-light .help-prose code { background: #e4e4e7; color: #3f3f46; }
+
+        /* Cheat sheet */
+        html.theme-light .cheat-h { color: #059669; }
+        html.theme-light .cheat-table-wrap { border-color: #e4e4e7; }
+        html.theme-light .cheat-table thead th { background: #f4f4f5; color: #71717a; }
+        html.theme-light .cheat-table tbody td { color: #52525b; border-top-color: #e4e4e7; }
+        html.theme-light .cheat-table tbody td:first-child { color: #27272a; }
+        html.theme-light .cheat-table tbody tr:hover td { background: rgba(0,0,0,0.035); }
+        html.theme-light .cheat-kbd {
+            background: #f4f4f5;
+            color: #3f3f46;
+            border-color: #d4d4d8;
+            box-shadow: 0 1px 0 rgba(0,0,0,0.12);
+        }
