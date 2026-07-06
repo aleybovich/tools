@@ -52,6 +52,7 @@
     let marquePending = null;        // {x,y} client — potential marquee before threshold
     let marqueeOrigin = null, marqueeLast = null, marqueeBox = null;
     let didMarquee = false;          // suppress the click that follows a marquee drag
+    let didShapeInteract = false;    // suppress viewport click deselection after shape/node mousedown
 
     // ---------- DOM ----------
     const svgSandbox = document.getElementById('svg-sandbox');
@@ -861,6 +862,7 @@
 
     function startCanvasResize(dir, e) {
         e.stopPropagation();
+        didShapeInteract = true;
         dragMode = 'canvas-resize';
         canvasResizeDir = dir;
         canvasResizeStart = { cx: e.clientX, cy: e.clientY, vb: getCanvasVB() };
@@ -1039,10 +1041,19 @@
         removeMarqueeBox();
         didMarquee = true;
         const svg = getSvg(); if (!svg) return;
+        const svgRect = svg.createSVGRect();
+        const pt1 = svg.createSVGPoint(); pt1.x = box.left; pt1.y = box.top;
+        const pt2 = svg.createSVGPoint(); pt2.x = box.right; pt2.y = box.bottom;
+        const ctm = svg.getScreenCTM().inverse();
+        const sp1 = pt1.matrixTransform(ctm), sp2 = pt2.matrixTransform(ctm);
+        svgRect.x = Math.min(sp1.x, sp2.x); svgRect.y = Math.min(sp1.y, sp2.y);
+        svgRect.width = Math.abs(sp2.x - sp1.x); svgRect.height = Math.abs(sp2.y - sp1.y);
         const hits = [...svg.querySelectorAll('path, rect, circle, ellipse, polygon, polyline')].filter(el => {
             if (el.style.display === 'none') return false;
-            const r = el.getBoundingClientRect();
-            return !(r.right < box.left || r.left > box.right || r.bottom < box.top || r.top > box.bottom);
+            try { return svg.checkIntersection(el, svgRect); } catch (_) {
+                const r = el.getBoundingClientRect();
+                return !(r.right < box.left || r.left > box.right || r.bottom < box.top || r.top > box.bottom);
+            }
         });
         if (!hits.length) { clearSelection(); showToast('Nothing selected'); return; }
         selectMultiple(hits);
@@ -1285,6 +1296,7 @@
     function startAnchorDrag(idx, e) {
         e.stopPropagation();
         hideModeNotice();
+        didShapeInteract = true;
         dragMode = 'anchor'; dragIndex = idx;
         selectedHandle = { kind: 'anchor', index: idx };
         HistoryManager.begin();
@@ -1293,12 +1305,14 @@
     function startControlDrag(idx, e) {
         e.stopPropagation();
         hideModeNotice();
+        didShapeInteract = true;
         dragMode = 'control'; dragIndex = idx;
         HistoryManager.begin();
     }
     function startArcRadiusDrag(idx, e) {
         e.stopPropagation();
         hideModeNotice();
+        didShapeInteract = true;
         dragMode = 'arc-radius'; dragIndex = idx;
         HistoryManager.begin();
     }
@@ -1939,6 +1953,7 @@
             const el = e.target.closest('path, polygon, polyline, rect, circle, ellipse');
             if (!el || !svgSandbox.contains(el)) return;
             e.stopPropagation();
+            didShapeInteract = true;
             if (currentMode === 'node') hideModeNotice();
 
             // Shift-click toggles this shape in/out of the selection (no drag)
@@ -1966,6 +1981,7 @@
         svgSandbox.addEventListener('click', (e) => {
             if (currentMode === 'draw-path' || currentMode === 'draw-arc' || currentMode === 'draw-rect' || currentMode === 'draw-circle') { handleCanvasClick(e); return; }
             if (didMarquee) { didMarquee = false; return; }
+            didShapeInteract = false;
             const el = e.target.closest('path, polygon, polyline, rect, circle, ellipse');
             if (el) return;                 // shape selection handled on mousedown
             e.stopPropagation();
@@ -1984,6 +2000,7 @@
         // Click on the grey area outside the artboard → deselect everything
         document.getElementById('viewport-area').addEventListener('click', (e) => {
             if (didMarquee) { didMarquee = false; return; }
+            if (didShapeInteract) { didShapeInteract = false; return; }
             if (svgSandbox.contains(e.target)) return;      // handled above
             if (e.target.closest('#handles-overlay')) return; // clicked a handle
             clearSelection();
