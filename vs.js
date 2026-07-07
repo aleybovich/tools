@@ -590,7 +590,7 @@
     function initTheme() { applyTheme(currentTheme()); }
 
     window.onload = function () {
-        initTheme(); registerGlobalEvents(); setupDragAndDrop();
+        initTheme(); initVersion(); registerGlobalEvents(); setupDragAndDrop();
         AutoSave.open().then(() => checkSavedOnSplash()).catch(() => {});
         document.getElementById('btn-continue-saved').addEventListener('click', openSavedPanel);
         document.getElementById('btn-open-saved-top').addEventListener('click', openSavedPanel);
@@ -1796,6 +1796,52 @@
     function closeHelp() { document.getElementById('help-modal').classList.add('hidden'); }
 
     // =============================================================
+    //  Version display + Changelog
+    // =============================================================
+    let changelogRendered = false;
+
+    function initVersion() {
+        const ver = (typeof window !== 'undefined' && window.VS_VERSION) || '';
+        const headerEl = document.getElementById('app-version');
+        const footerEl = document.getElementById('footer-version');
+        if (headerEl) headerEl.textContent = ver;
+        if (footerEl) footerEl.textContent = ver;
+
+        // The deployed git SHA is injected into the Go binary at build time and
+        // exposed via /api/version. It's absent/"dev" for plain static hosting.
+        fetch('/api/version', { cache: 'no-store' })
+            .then(r => (r.ok ? r.json() : null))
+            .then(info => {
+                if (!info || !info.sha || info.sha === 'dev') return;
+                const shaEl = document.getElementById('footer-sha');
+                if (shaEl) {
+                    shaEl.textContent = 'build ' + info.sha.slice(0, 7);
+                    shaEl.title = 'Deployed commit ' + info.sha;
+                    shaEl.classList.remove('hidden');
+                }
+            })
+            .catch(() => {});
+    }
+
+    function openChangelog() {
+        const box = document.getElementById('changelog-content');
+        if (!changelogRendered) {
+            box.innerHTML = '<p class="text-zinc-500">Loading…</p>';
+            fetch('CHANGELIST.md', { cache: 'no-store' })
+                .then(r => (r.ok ? r.text() : Promise.reject()))
+                .then(md => {
+                    box.innerHTML = (typeof marked !== 'undefined' && marked.parse)
+                        ? marked.parse(md)
+                        : '<pre class="whitespace-pre-wrap text-xs">' + md.replace(/</g, '&lt;') + '</pre>';
+                    changelogRendered = true;
+                })
+                .catch(() => { box.innerHTML = '<p class="text-zinc-500">Changelog could not be loaded.</p>'; });
+        }
+        document.getElementById('changelog-modal').classList.remove('hidden');
+    }
+    function closeChangelog() { document.getElementById('changelog-modal').classList.add('hidden'); }
+
+    // =============================================================
     //  DRAWING TOOLS (pen / rect / circle)
     // =============================================================
     function handleCanvasClick(e) {
@@ -2172,6 +2218,7 @@
             }
             if (e.key === 'Escape') {
                 if (!document.getElementById('help-modal').classList.contains('hidden')) { closeHelp(); return; }
+                if (!document.getElementById('changelog-modal').classList.contains('hidden')) { closeChangelog(); return; }
                 if (!document.getElementById('cheatsheet-modal').classList.contains('hidden')) { closeCheatSheet(); return; }
                 if (!document.getElementById('export-modal').classList.contains('hidden')) { closeExportModal(); return; }
                 if (currentMode === 'draw-path') finishDrawingPath(); else { clearSelection(); clearCanvasSelection(); switchCurrentEditorMode('select'); } return;

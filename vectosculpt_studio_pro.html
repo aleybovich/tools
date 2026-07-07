@@ -277,7 +277,7 @@
                 <i class="fa-solid fa-bezier-curve text-zinc-950 text-sm"></i>
             </div>
             <div>
-                <h1 class="text-sm font-semibold tracking-wide">VectoSculpt Studio <span class="text-[9px] bg-zinc-800 text-emerald-400 px-1.5 py-0.5 rounded font-bold ml-1.5 border border-zinc-700/60">PRO</span></h1>
+                <h1 class="text-sm font-semibold tracking-wide">VectoSculpt Studio <span class="text-[9px] bg-zinc-800 text-emerald-400 px-1.5 py-0.5 rounded font-bold ml-1.5 border border-zinc-700/60">PRO</span><span id="app-version" class="text-[10px] text-zinc-500 font-mono ml-1.5"></span></h1>
                 <p class="text-[10px] text-zinc-400">Universal Vector Path & Node Editor</p>
             </div>
         </div>
@@ -606,6 +606,39 @@
         </section>
     </main>
 
+    <!-- Footer -->
+    <footer class="h-8 border-t border-zinc-800 bg-zinc-900/50 backdrop-blur px-4 flex items-center justify-between text-[11px] text-zinc-500 shrink-0 z-10">
+        <span>VectoSculpt Studio <span id="footer-version" class="font-mono text-zinc-400"></span></span>
+        <div class="flex items-center gap-3">
+            <span id="footer-sha" class="hidden font-mono text-zinc-600" title="Deployed build"></span>
+            <button onclick="openChangelog()" class="text-zinc-400 hover:text-emerald-400 transition flex items-center gap-1.5">
+                <i class="fa-solid fa-list-check text-[10px]"></i> Changelog
+            </button>
+        </div>
+    </footer>
+
+    <!-- Changelog Modal (rendered from CHANGELIST.md) -->
+    <div id="changelog-modal" class="hidden fixed inset-0 bg-black/60 backdrop-blur-sm flex items-center justify-center z-[100] p-4" onclick="if(event.target===this)closeChangelog()">
+        <div class="bg-zinc-900 border border-zinc-800 rounded-xl w-full max-w-2xl max-h-[88vh] flex flex-col shadow-2xl animate-in fade-in zoom-in-95 duration-200">
+            <div class="flex items-center justify-between px-5 py-4 border-b border-zinc-800 shrink-0">
+                <div class="flex items-center gap-2.5">
+                    <div class="h-8 w-8 rounded-lg bg-emerald-500/10 flex items-center justify-center border border-emerald-500/20 text-emerald-400">
+                        <i class="fa-solid fa-list-check text-sm"></i>
+                    </div>
+                    <div>
+                        <h3 class="text-sm font-semibold text-zinc-100">Changelog</h3>
+                        <p class="text-[11px] text-zinc-500">What's new in VectoSculpt Studio</p>
+                    </div>
+                </div>
+                <button onclick="closeChangelog()" class="w-8 h-8 rounded-lg text-zinc-500 hover:text-zinc-100 hover:bg-zinc-800 transition flex items-center justify-center">
+                    <i class="fa-solid fa-xmark"></i>
+                </button>
+            </div>
+            <div id="changelog-content" class="help-prose overflow-y-auto px-6 py-5"></div>
+        </div>
+    </div>
+
+    <script src="version.js"></script>
     <script src="help.js"></script>
     <script src="vs.js"></script>
 </body>
