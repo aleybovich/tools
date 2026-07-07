@@ -2598,6 +2598,12 @@
                 svgEl.style.height = 'auto';
                 svgEl.removeAttribute('width');
                 svgEl.removeAttribute('height');
+                // Thumbnails carry the SAME element ids as the real canvas shapes. Left in the
+                // document they collide with the loaded copy, so document.getElementById() (used by
+                // selectElementById) resolves the hidden thumbnail — whose getScreenCTM is identity —
+                // and node drags fly off into raw screen-pixel space. Strip ids from previews.
+                svgEl.removeAttribute('id');
+                svgEl.querySelectorAll('[id]').forEach(n => n.removeAttribute('id'));
             }
 
             const info = document.createElement('div');
