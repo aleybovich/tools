@@ -128,16 +128,56 @@
     const propRotate = document.getElementById('prop-rotate');
     const rotateVal = document.getElementById('rotate-val');
 
-    const customAlertModal = document.getElementById('custom-alert-modal');
-    const alertTitle = document.getElementById('alert-title');
-    const alertMessage = document.getElementById('alert-message');
+    // Generic modal dialog — one template in the HTML, configured per call. Pass a left icon
+    // (with a colour tone), title, message, and an array of buttons { label, icon?, variant?,
+    // onClick? }. Clicking a button (or the backdrop / Esc) closes the dialog first; a button's
+    // onClick then runs. Replaces the old one-modal-per-question markup.
+    const DIALOG_TONES = {
+        danger:  'bg-red-500/10 border-red-500/20 text-red-500',
+        primary: 'bg-emerald-500/10 border-emerald-500/20 text-emerald-400',
+        info:    'bg-sky-500/10 border-sky-500/20 text-sky-400',
+    };
+    const DIALOG_VARIANTS = {
+        neutral:       'bg-zinc-800 hover:bg-zinc-700 text-zinc-200',
+        primary:       'bg-emerald-500 hover:bg-emerald-400 text-zinc-950',
+        danger:        'bg-red-500 hover:bg-red-400 text-white',
+        'danger-ghost':'bg-zinc-800 hover:bg-zinc-700 text-red-400',
+    };
+    let _dialogOnCancel = null;
+    function showDialog(opts) {
+        const iconBox = document.getElementById('app-dialog-icon');
+        iconBox.className = 'h-10 w-10 rounded-lg flex items-center justify-center shrink-0 border ' + (DIALOG_TONES[opts.tone] || DIALOG_TONES.primary);
+        iconBox.innerHTML = `<i class="${opts.icon || 'fa-solid fa-circle-info'} text-lg"></i>`;
+        document.getElementById('app-dialog-title').innerText = opts.title || '';
+        const msgEl = document.getElementById('app-dialog-message');
+        msgEl.innerText = opts.message || '';
+        msgEl.classList.toggle('hidden', !opts.message);
+
+        const btnRow = document.getElementById('app-dialog-buttons');
+        btnRow.replaceChildren();
+        (opts.buttons || [{ label: 'OK', variant: 'neutral' }]).forEach(b => {
+            const btn = document.createElement('button');
+            btn.className = 'px-4 py-2 text-xs font-semibold rounded-lg transition flex items-center gap-1.5 ' + (DIALOG_VARIANTS[b.variant] || DIALOG_VARIANTS.neutral);
+            if (b.icon) { const i = document.createElement('i'); i.className = b.icon; btn.appendChild(i); }
+            btn.appendChild(document.createTextNode(b.label));
+            btn.addEventListener('click', () => { closeAppDialog(); if (b.onClick) b.onClick(); });
+            btnRow.appendChild(btn);
+        });
+
+        _dialogOnCancel = opts.onCancel || null;
+        document.getElementById('app-dialog').classList.remove('hidden');
+    }
+    // Close without invoking a button. Used by Cancel affordances (backdrop, Esc); runs onCancel.
+    function closeAppDialog(cancelled) {
+        document.getElementById('app-dialog').classList.add('hidden');
+        if (cancelled && _dialogOnCancel) _dialogOnCancel();
+        _dialogOnCancel = null;
+    }
+    function dialogIsOpen() { return !document.getElementById('app-dialog').classList.contains('hidden'); }
 
     function triggerAlert(title, message) {
-        alertTitle.innerText = title;
-        alertMessage.innerText = message;
-        customAlertModal.classList.remove('hidden');
+        showDialog({ tone: 'danger', icon: 'fa-solid fa-triangle-exclamation', title, message, buttons: [{ label: 'OK', variant: 'neutral' }] });
     }
-    function closeAlert() { customAlertModal.classList.add('hidden'); }
     function hideModeNotice() { const b = document.getElementById('mode-notice-bar'); if (b) b.classList.add('hidden'); }
     function modeHintsHidden() { try { return localStorage.getItem('vs_hideModeHints') === '1'; } catch (_) { return false; } }
     function showModeNotice() { if (!modeHintsHidden()) document.getElementById('mode-notice-bar').classList.remove('hidden'); }
@@ -1038,10 +1078,42 @@
     // Ask before wiping the artboard (triggered by Delete while the Canvas is selected).
     function promptClearCanvas() {
         if (!getSvg()) return;
-        document.getElementById('clear-canvas-modal').classList.remove('hidden');
+        showDialog({
+            tone: 'danger', icon: 'fa-solid fa-trash-can',
+            title: 'Do you want to clear the canvas?',
+            message: 'This removes every shape from the artboard.',
+            buttons: [
+                { label: 'Cancel', variant: 'neutral' },
+                { label: 'Clear canvas', variant: 'danger', icon: 'fa-solid fa-trash', onClick: clearCanvasContents },
+            ],
+        });
     }
-    function closeClearCanvas() {
-        document.getElementById('clear-canvas-modal').classList.add('hidden');
+
+    // Start a new image: if the canvas has content, ask whether to keep the current one in
+    // IndexedDB (Save) or drop it (Don't save) before wiping. Empty canvas → straight to new.
+    function promptNewImage() {
+        const svg = getSvg();
+        const hasContent = svg && svg.querySelector('path, rect, circle, ellipse, polygon, polyline, line');
+        if (!hasContent) { newBlankImage(); return; }
+        showDialog({
+            tone: 'primary', icon: 'fa-solid fa-file',
+            title: 'Save the current image?',
+            message: 'Starting a new image clears the canvas. Keep the current one in your Saved Images, or discard it.',
+            buttons: [
+                { label: 'Cancel', variant: 'neutral' },
+                { label: "Don't save", variant: 'danger-ghost', icon: 'fa-solid fa-trash-can', onClick: newImageDiscardCurrent },
+                { label: 'Save', variant: 'primary', icon: 'fa-solid fa-floppy-disk', onClick: newImageKeepCurrent },
+            ],
+        });
+    }
+    async function newImageKeepCurrent() {
+        await AutoSave._doSave();     // flush the latest of the current session so it's preserved
+        newBlankImage();             // starts a fresh session, leaving the old one saved
+    }
+    async function newImageDiscardCurrent() {
+        if (AutoSave._timer) { clearTimeout(AutoSave._timer); AutoSave._timer = null; }  // cancel any pending save
+        await AutoSave.deleteCurrentSession();
+        newBlankImage();
     }
 
     // Remove every shape from the artboard. Undoable — exactly like deleting each layer by hand.
@@ -1101,7 +1173,7 @@
     // DOM. `layerModel` is the source of truth for how many layers exist; the count badge
     // reflects layerModel.length. Rows are absolutely positioned inside a full-height
     // spacer container so scrolling only re-renders a small window.
-    const LAYER_ROW_CLASS = 'layer-item flex items-center justify-between p-2 rounded-lg text-xs font-medium cursor-pointer transition hover:bg-zinc-800/60';
+    const LAYER_ROW_CLASS = 'layer-item select-none flex items-center justify-between p-2 rounded-lg text-xs font-medium cursor-pointer transition hover:bg-zinc-800/60';
     const LAYER_OVERSCAN = 10;
 
     function wireLayerList() {
@@ -1116,6 +1188,12 @@
             const id = row.dataset.id; if (!id) return;
             const toggleBtn = e.target.closest('[data-role="toggle"]');
             if (toggleBtn) { toggleElementVisibility(id, toggleBtn); return; }
+            // Shift-click adds/removes the layer from a multi-selection, exactly like on the canvas.
+            if (e.shiftKey && currentMode === 'select') {
+                const el = document.getElementById(id);
+                if (el) toggleInSelection(el);
+                return;
+            }
             selectElementById(id);
         });
         if (layerList) layerList.addEventListener('scroll', () => {
@@ -3081,6 +3159,10 @@
     function resetZoom() { zoomLevel = 1.0; panX = 0; panY = 0; updateViewportScale(); }
     function zoomToFit() {
         const s = getSvg(); if (!s) return;
+        // Make sure the toolbar is shown/positioned first — otherwise on the very first fit it's
+        // still display:none (offsetWidth 0) and we'd centre in the full viewport, then shift on
+        // the next fit once it's visible. Doing this now keeps every fit consistent.
+        positionDrawToolbar();
         const rect = s.getBoundingClientRect();
         const vp = document.getElementById('viewport-area').getBoundingClientRect();
         const margin = 30;
@@ -3274,7 +3356,7 @@
                 return;
             }
             if (e.key === 'Escape') {
-                if (!document.getElementById('clear-canvas-modal').classList.contains('hidden')) { closeClearCanvas(); return; }
+                if (dialogIsOpen()) { closeAppDialog(true); return; }
                 if (!document.getElementById('help-modal').classList.contains('hidden')) { closeHelp(); return; }
                 if (!document.getElementById('changelog-modal').classList.contains('hidden')) { closeChangelog(); return; }
                 if (!document.getElementById('cheatsheet-modal').classList.contains('hidden')) { closeCheatSheet(); return; }
@@ -3373,9 +3455,25 @@
         toolSelect.addEventListener('click', () => switchCurrentEditorMode('select'));
         toolNodes.addEventListener('click', () => switchCurrentEditorMode('node'));
 
-        // Floating draw toolbar (Path / Line / Arc / Rectangle / Circle / Ellipse)
+        // Floating draw toolbar (Path / Line / Arc / Rectangle / Circle / Ellipse).
+        // The tooltip is a single fixed element on <body> so it's never clipped by the canvas
+        // viewport's overflow and always sits above the left sidebar, even when the toolbar
+        // hugs the left edge.
+        const drawTip = document.createElement('div');
+        drawTip.id = 'draw-tooltip';
+        document.body.appendChild(drawTip);
+        const hideDrawTip = () => { drawTip.style.display = 'none'; };
         document.querySelectorAll('.draw-tool-btn').forEach(btn => {
-            btn.addEventListener('click', () => switchCurrentEditorMode(btn.dataset.draw));
+            btn.addEventListener('click', () => { hideDrawTip(); switchCurrentEditorMode(btn.dataset.draw); });
+            btn.addEventListener('mouseenter', () => {
+                drawTip.textContent = btn.dataset.tip || '';
+                const r = btn.getBoundingClientRect();
+                drawTip.style.display = 'block';
+                drawTip.style.left = (r.left - 8) + 'px';          // 8px gap to the left of the icon
+                drawTip.style.top = (r.top + r.height / 2) + 'px';
+                drawTip.style.transform = 'translate(-100%, -50%)'; // fully left of the icon, vertically centred
+            });
+            btn.addEventListener('mouseleave', hideDrawTip);
         });
 
         // "Dismiss" on the tool-hint ribbon → hide now and never show again (persisted)
@@ -3672,16 +3770,10 @@
         });
         document.getElementById('svg-import').addEventListener('change', (e) => { const f = e.target.files[0]; if (f) loadSvgFile(f); e.target.value = ''; });
         document.getElementById('btn-new-image').addEventListener('click', newBlankImage);
-        document.getElementById('clear-canvas-confirm').addEventListener('click', () => {
-            closeClearCanvas();
-            clearCanvasContents();
-        });
-        document.getElementById('btn-new-image-top').addEventListener('click', () => {
-            const svg = getSvg();
-            const hasContent = svg && svg.querySelector('path, rect, circle, ellipse, polygon, polyline, line');
-            if (hasContent && !window.confirm('Start a new blank image? This clears the current canvas.')) return;
-            newBlankImage();
-        });
+        document.getElementById('btn-new-image-top').addEventListener('click', promptNewImage);
+        // Generic dialog: clicking the backdrop cancels (closes + runs onCancel).
+        const appDialog = document.getElementById('app-dialog');
+        appDialog.addEventListener('click', (e) => { if (e.target === appDialog) closeAppDialog(true); });
         document.getElementById('btn-starter-shape').addEventListener('click', () => {
             injectSvgData(`
                 <svg version="1.1" viewBox="0 0 500 500" width="500" height="500" xmlns="${SVGNS}">

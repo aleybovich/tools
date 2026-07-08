@@ -30,15 +30,12 @@
             background-size: 20px 20px;
         }
 
-        /* Synthetic tooltip for the floating draw-tool icons: a label that floats to the
-           LEFT of the icon on hover (driven by the button's data-tip attribute). */
-        .draw-tool-btn { position: relative; }
-        .draw-tool-btn::after {
-            content: attr(data-tip);
-            position: absolute;
-            right: calc(100% + 8px);
-            top: 50%;
-            transform: translateY(-50%);
+        /* Tooltip for the floating draw-tool icons. It's a single fixed-position element on
+           <body> (positioned by JS on hover) so it renders above everything and is never
+           clipped by the canvas viewport's overflow when the toolbar sits near the left edge. */
+        #draw-tooltip {
+            position: fixed;
+            z-index: 200;
             padding: 3px 8px;
             background: #18181b;
             color: #e4e4e7;
@@ -49,13 +46,10 @@
             line-height: 1.2;
             white-space: nowrap;
             pointer-events: none;
-            opacity: 0;
-            transition: opacity 0.12s ease;
             box-shadow: 0 6px 16px rgba(0, 0, 0, 0.35);
-            z-index: 50;
+            display: none;
         }
-        .draw-tool-btn:hover::after { opacity: 1; }
-        html.theme-light .draw-tool-btn::after {
+        html.theme-light #draw-tooltip {
             background: #ffffff;
             color: #18181b;
             border-color: #e4e4e7;
