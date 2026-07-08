@@ -78,6 +78,8 @@
     const layerItemsContainer = document.getElementById('layer-items-container');
     const layersEmpty = document.getElementById('layers-empty');
     const layerCountBadge = document.getElementById('layer-count');
+    const canvasLayerRow = document.getElementById('canvas-layer-row');
+    const canvasLayerDims = document.getElementById('canvas-layer-dims');
     const landingSplash = document.getElementById('landing-splash');
     const liveCodeInspector = document.getElementById('live-code-inspector');
 
@@ -87,6 +89,7 @@
     const ctxDuplicateElement = document.getElementById('ctx-duplicate-element');
     const ctxBringFront = document.getElementById('ctx-bring-front');
     const ctxSendBack = document.getElementById('ctx-send-back');
+    const ctxConvertPath = document.getElementById('ctx-convert-path');
 
     const toolSelect = document.getElementById('tool-select');
     const toolNodes = document.getElementById('tool-nodes');
@@ -354,6 +357,13 @@
         const scr = p.matrixTransform(svg.getScreenCTM());
         return scr.matrixTransform(el.getScreenCTM().inverse());
     }
+    // an element's local space → svg user space (applies its transform)
+    function localToSvgUser(el, x, y) {
+        const svg = getSvg(); const m = el.getScreenCTM(); const s = svg && svg.getScreenCTM();
+        if (!m || !s) return { x, y };
+        const M = s.inverse().multiply(m);
+        return { x: M.a*x + M.c*y + M.e, y: M.b*x + M.d*y + M.f };
+    }
 
     // =============================================================
     //  PEN SNAP TARGETS  (existing nodes the pen can attach to)
@@ -414,15 +424,27 @@
         penSnapGrid = grid;
         return nodes;
     }
-    // Nearest snap node to a screen point, within ~10px, or null.
-    function findSnapNode(clientX, clientY) {
+    // Rebuild the shared snap-target set from current geometry. Used by BOTH the draw
+    // tools and the select/node drag weld system.
+    function refreshSnapTargets() { penSnapNodes = collectSnapNodes(); }
+
+    // Is `el` excluded from snapping? `excludeEl` may be a single element or a Set.
+    function isSnapExcluded(excludeEl, el) {
+        if (!excludeEl) return false;
+        if (excludeEl === el) return true;
+        return (excludeEl instanceof Set) && excludeEl.has(el);
+    }
+
+    // Nearest snap node to a USER-space point, within ~10px (svg-user), or null.
+    // `excludeEl` (element or Set) is never returned — never snap to the dragged geometry.
+    function findSnapNodeUser(ux, uy, excludeEl) {
         if (!penSnapNodes.length) return null;
-        const u = clientToSvgUser(clientX, clientY);
         const tol = 10 / zoomLevel;
         let best = null, bestD = tol;
         if (!penSnapGrid) {                          // fallback: linear scan
             for (const n of penSnapNodes) {
-                const d = Math.hypot(n.ux - u.x, n.uy - u.y);
+                if (isSnapExcluded(excludeEl, n.el)) continue;
+                const d = Math.hypot(n.ux - ux, n.uy - uy);
                 if (d <= bestD) { bestD = d; best = n; }
             }
             return best;
@@ -430,18 +452,227 @@
         // Only inspect the ring of grid cells that can hold a node within `tol`.
         const cell = penSnapCell;
         const ring = Math.max(1, Math.ceil(tol / cell));
-        const cx = Math.floor(u.x / cell), cy = Math.floor(u.y / cell);
+        const cx = Math.floor(ux / cell), cy = Math.floor(uy / cell);
         for (let gx = cx - ring; gx <= cx + ring; gx++) {
             for (let gy = cy - ring; gy <= cy + ring; gy++) {
                 const bucket = penSnapGrid.get(gx + ',' + gy);
                 if (!bucket) continue;
                 for (const n of bucket) {
-                    const d = Math.hypot(n.ux - u.x, n.uy - u.y);
+                    if (isSnapExcluded(excludeEl, n.el)) continue;
+                    const d = Math.hypot(n.ux - ux, n.uy - uy);
                     if (d <= bestD) { bestD = d; best = n; }
                 }
             }
         }
         return best;
+    }
+    // Nearest snap node to a SCREEN point, within ~10px, or null. `excludeEl` optional
+    // (draw-tool callers pass nothing → unchanged behaviour).
+    function findSnapNode(clientX, clientY, excludeEl) {
+        const u = clientToSvgUser(clientX, clientY);
+        return findSnapNodeUser(u.x, u.y, excludeEl);
+    }
+
+    // Current snap nodes of a SINGLE element in svg-user coords (mirrors collectSnapNodes
+    // per type, using the element's live transform). Open-path endpoints carry openEnd.
+    function elementSnapNodes(el) {
+        const svg = getSvg(); if (!svg || !el) return [];
+        const svgCTM = svg.getScreenCTM(); if (!svgCTM) return [];
+        const m = el.getScreenCTM(); if (!m) return [];
+        const M = svgCTM.inverse().multiply(m);
+        const toU = (lx, ly) => ({ ux: M.a*lx + M.c*ly + M.e, uy: M.b*lx + M.d*ly + M.f });
+        const out = [];
+        if (el.tagName === 'path') {
+            const cmds = toAbsolute(parsePath(el.getAttribute('d') || ''));
+            const hasZ = cmds.some(c => c.type === 'Z');
+            let lastDrawable = -1; cmds.forEach((c, i) => { if (c.type !== 'Z') lastDrawable = i; });
+            cmds.forEach((c, i) => {
+                if (c.type === 'Z') return;
+                const a = anchorOf(c);
+                let openEnd = null;
+                if (!hasZ) { if (i === 0) openEnd = 'start'; else if (i === lastDrawable) openEnd = 'end'; }
+                const u = toU(a.x, a.y); out.push({ ux: u.ux, uy: u.uy, el, openEnd, cmdIdx: i });
+            });
+        } else if (el.tagName === 'rect') {
+            const x = +el.getAttribute('x')||0, y = +el.getAttribute('y')||0, w = +el.getAttribute('width')||0, h = +el.getAttribute('height')||0;
+            [[x,y],[x+w,y],[x,y+h],[x+w,y+h]].forEach(([lx,ly]) => { const u = toU(lx,ly); out.push({ ux:u.ux, uy:u.uy, el, openEnd:null }); });
+        } else if (el.tagName === 'circle') {
+            const cx = +el.getAttribute('cx')||0, cy = +el.getAttribute('cy')||0, rr = +el.getAttribute('r')||0;
+            [[cx+rr,cy],[cx-rr,cy],[cx,cy+rr],[cx,cy-rr]].forEach(([lx,ly]) => { const u = toU(lx,ly); out.push({ ux:u.ux, uy:u.uy, el, openEnd:null }); });
+        } else if (el.tagName === 'ellipse') {
+            const cx = +el.getAttribute('cx')||0, cy = +el.getAttribute('cy')||0, rx = +el.getAttribute('rx')||0, ry = +el.getAttribute('ry')||0;
+            [[cx+rx,cy],[cx-rx,cy],[cx,cy+ry],[cx,cy-ry]].forEach(([lx,ly]) => { const u = toU(lx,ly); out.push({ ux:u.ux, uy:u.uy, el, openEnd:null }); });
+        }
+        return out;
+    }
+    // Nearest (elNode, targetNode) within tol between el's nodes and OTHER elements' nodes.
+    function findElementSnapPair(el) {
+        const tol = 10 / zoomLevel; let best = null, bestD = tol;
+        for (const en of elementSnapNodes(el)) {
+            const t = findSnapNodeUser(en.ux, en.uy, el);
+            if (t) { const d = Math.hypot(t.ux - en.ux, t.uy - en.uy); if (d <= bestD) { bestD = d; best = { el: en, target: t }; } }
+        }
+        return best;
+    }
+    // Same, for a whole group: any selected element's node vs. any non-selected node.
+    function findGroupSnapPair() {
+        const tol = 10 / zoomLevel; let best = null, bestD = tol;
+        const sel = new Set(selection);
+        for (const el of selection) {
+            for (const en of elementSnapNodes(el)) {
+                const t = findSnapNodeUser(en.ux, en.uy, sel);
+                if (t) { const d = Math.hypot(t.ux - en.ux, t.uy - en.uy); if (d <= bestD) { bestD = d; best = { el: en, target: t }; } }
+            }
+        }
+        return best;
+    }
+
+    // Classify the dragged anchor's role in a single open subpath (null if closed/interior).
+    function anchorOpenEnd(cmds, cmdIdx) {
+        if (cmds.some(c => c.type === 'Z')) return null;
+        let lastDrawable = -1; cmds.forEach((c, i) => { if (c.type !== 'Z') lastDrawable = i; });
+        if (cmdIdx === 0) return 'start';
+        if (cmdIdx === lastDrawable) return 'end';
+        return null;
+    }
+
+    // Snap candidate for a dragged anchor: other elements' nodes (dragged path excluded),
+    // PLUS this path's OTHER open endpoint (so an open end can be dropped onto the same
+    // path's other end to self-close). Returns a node {ux,uy,el,openEnd} or null.
+    function anchorSnapCandidate(clientX, clientY, path, draggedCmdIdx) {
+        let cand = findSnapNode(clientX, clientY, path);
+        const u = clientToSvgUser(clientX, clientY);
+        const tol = 10 / zoomLevel;
+        let candD = cand ? Math.hypot(cand.ux - u.x, cand.uy - u.y) : Infinity;
+        if (anchorOpenEnd(activeCommands, draggedCmdIdx)) {
+            for (const en of elementSnapNodes(path)) {
+                if (en.cmdIdx === draggedCmdIdx || !en.openEnd) continue;   // not itself, only other open end
+                const d = Math.hypot(en.ux - u.x, en.uy - u.y);
+                if (d <= tol && d < candD) { candD = d; cand = { ux: en.ux, uy: en.uy, el: path, openEnd: en.openEnd }; }
+            }
+        }
+        return cand;
+    }
+
+    // ---------- live snap highlight (green square over the target during a drag) ----------
+    let snapHighlightEl = null;
+    function showSnapHighlight(node) {
+        clearSnapHighlight();
+        if (!node) return;
+        const sz = 12 / zoomLevel;
+        const sq = createNS('rect');
+        sq.setAttribute('x', node.ux - sz/2); sq.setAttribute('y', node.uy - sz/2);
+        sq.setAttribute('width', sz); sq.setAttribute('height', sz);
+        sq.setAttribute('class', 'snap-indicator');
+        handlesOverlay.appendChild(sq);   // svg-user space, same as the draw preview
+        snapHighlightEl = sq;
+    }
+    function clearSnapHighlight() {
+        if (snapHighlightEl && snapHighlightEl.parentNode) snapHighlightEl.parentNode.removeChild(snapHighlightEl);
+        snapHighlightEl = null;
+    }
+
+    // =============================================================
+    //  WELD / MERGE  (open-path endpoints joined on drag release)
+    // =============================================================
+    // Reverse an ABSOLUTE command list for a single open subpath (starts with M, no Z).
+    // Returns reversed cmds tracing the same geometry backward, or null if unsupported.
+    function reversePathCommands(cmds) {
+        if (!cmds.length || cmds[0].type !== 'M') return null;
+        if (cmds.some((c, i) => c.type === 'Z' || (i > 0 && c.type === 'M') || c.type === 'S' || c.type === 'T')) return null;
+        const pts = cmds.map(anchorOf);              // pts[i] = anchor of cmds[i]; pts[0] is the M
+        const n = cmds.length;
+        const out = [{ type:'M', args:[pts[n-1].x, pts[n-1].y] }];
+        for (let k = n-1; k >= 1; k--) {
+            const c = cmds[k], to = pts[k-1];         // reversed segment goes P_k -> P_{k-1}
+            if (c.type === 'L') out.push({ type:'L', args:[to.x, to.y] });
+            else if (c.type === 'C') out.push({ type:'C', args:[c.args[2],c.args[3], c.args[0],c.args[1], to.x,to.y] });
+            else if (c.type === 'Q') out.push({ type:'Q', args:[c.args[0],c.args[1], to.x,to.y] });
+            else if (c.type === 'A') out.push({ type:'A', args:[c.args[0],c.args[1],c.args[2],c.args[3], c.args[4]?0:1, to.x,to.y] });
+            else return null;
+        }
+        return out;
+    }
+
+    // A path's absolute commands mapped into svg-user coords (every point pair transformed;
+    // arc rx/ry/rotation kept as-is — exact under translation, which is all drawn paths carry).
+    function pathCommandsInUserSpace(el) {
+        const cmds = toAbsolute(parsePath(el.getAttribute('d') || ''));
+        return cmds.map(c => {
+            if (c.type === 'Z') return { type:'Z', args:[] };
+            const a = c.args.slice();
+            const pairs = c.type === 'C' ? [[0,1],[2,3],[4,5]]
+                        : c.type === 'S' || c.type === 'Q' ? [[0,1],[2,3]]
+                        : c.type === 'A' ? [[5,6]] : [[0,1]];
+            for (const [xi, yi] of pairs) { const u = localToSvgUser(el, a[xi], a[yi]); a[xi] = u.x; a[yi] = u.y; }
+            return { type: c.type, args: a };
+        });
+    }
+
+    // The dragged open end met the SAME path's other open end → append Z and fill it.
+    function closePathIntoShape(path) {
+        const cmds = toAbsolute(parsePath(path.getAttribute('d') || ''));
+        if (cmds.some(c => c.type === 'Z')) return;
+        let lastDrawable = -1; cmds.forEach((c, i) => { if (c.type !== 'Z') lastDrawable = i; });
+        if (lastDrawable <= 0) return;
+        const m = anchorOf(cmds[0]);
+        const s = anchorSlot(cmds[lastDrawable]);
+        cmds[lastDrawable].args[s[0]] = m.x; cmds[lastDrawable].args[s[1]] = m.y;   // snap end exactly onto M
+        cmds.push({ type:'Z', args:[] });
+        const fill = path.getAttribute('fill');
+        if (!fill || fill === 'none') path.setAttribute('fill', '#10b981');
+        path.setAttribute('d', serializePath(cmds));
+        syncCanvasDataUI(); refreshSnapTargets();
+        buildHandles(path); drawHandles();
+        showToast('Shape closed');
+    }
+
+    // Merge two open paths that meet at (endA of pathA) == (endB of pathB) into ONE path
+    // baked in svg-user space. Returns true on success, false (align-only fallback) if a
+    // command type can't be reversed. Encloses+fills if the merged ends coincide.
+    function mergeOpenPaths(pathA, endA, pathB, endB) {
+        let aU = pathCommandsInUserSpace(pathA);
+        let bU = pathCommandsInUserSpace(pathB);
+        if (endA === 'start') aU = reversePathCommands(aU);   // orient A to END at the join
+        if (endB === 'end')   bU = reversePathCommands(bU);   // orient B to START at the join
+        if (!aU || !bU) return false;
+        if (aU.some(c => c.type === 'S' || c.type === 'T') || bU.some(c => c.type === 'S' || c.type === 'T')) return false;
+        const aLast = anchorOf(aU[aU.length - 1]);
+        bU[0].args[0] = aLast.x; bU[0].args[1] = aLast.y;      // force exact coincidence
+        const merged = aU.concat(bU.slice(1));                // drop B's M
+        // Bake into pathA (geometry already in user space → drop its transform), remove pathB.
+        pathA.removeAttribute('transform');
+        pathA.setAttribute('d', serializePath(merged));
+        pathB.remove();
+        // Enclose check: do the two remaining ends coincide?
+        const mFirst = anchorOf(merged[0]);
+        const last = merged[merged.length - 1];
+        const ls = anchorSlot(last);
+        const enclosed = Math.hypot(last.args[ls[0]] - mFirst.x, last.args[ls[1]] - mFirst.y) < 0.5;
+        if (enclosed) {
+            last.args[ls[0]] = mFirst.x; last.args[ls[1]] = mFirst.y;
+            merged.push({ type:'Z', args:[] });
+            const fill = pathA.getAttribute('fill');
+            if (!fill || fill === 'none') pathA.setAttribute('fill', '#10b981');
+            pathA.setAttribute('d', serializePath(merged));
+        }
+        syncCanvasDataUI(); refreshSnapTargets();
+        selectElementById(pathA.id);
+        showToast(enclosed ? 'Shape connected & closed' : 'Paths merged');
+        return true;
+    }
+
+    // Dispatcher run on drag release once the dragged anchor is positioned onto `targetNode`.
+    // Open-end→open-end (paths) merges/closes; anything else is left position-aligned only.
+    function weldOnRelease(draggedEl, draggedCmdIdx, targetNode) {
+        if (!draggedEl || draggedCmdIdx == null || !targetNode) return;
+        const draggedOpenEnd = anchorOpenEnd(activeCommands, draggedCmdIdx);
+        if (draggedEl.tagName === 'path' && draggedOpenEnd &&
+            targetNode.el && targetNode.el.tagName === 'path' && targetNode.openEnd) {
+            if (targetNode.el === draggedEl) closePathIntoShape(draggedEl);
+            else mergeOpenPaths(draggedEl, draggedOpenEnd, targetNode.el, targetNode.openEnd);
+        }
+        // else: align only (the anchor is already positioned onto the target)
     }
 
     // =============================================================
@@ -714,6 +945,51 @@
         polygonEl.parentNode.replaceChild(path, polygonEl);
     }
 
+    // A filled rect/circle/ellipse can be converted to an equivalent <path> (context menu).
+    function isConvertibleShape(el) {
+        return !!el && ['rect', 'circle', 'ellipse'].includes(el.tagName) && (el.getAttribute('fill') || '') !== 'none';
+    }
+    // Geometry of a rect/circle/ellipse expressed as a path `d` (arcs for round parts).
+    function shapeToPathD(el) {
+        if (el.tagName === 'rect') {
+            const x = +el.getAttribute('x')||0, y = +el.getAttribute('y')||0;
+            const w = +el.getAttribute('width')||0, h = +el.getAttribute('height')||0;
+            let rx = el.hasAttribute('rx') ? +el.getAttribute('rx') : (el.hasAttribute('ry') ? +el.getAttribute('ry') : 0);
+            let ry = el.hasAttribute('ry') ? +el.getAttribute('ry') : (el.hasAttribute('rx') ? +el.getAttribute('rx') : 0);
+            rx = Math.min(Math.max(rx, 0), w/2); ry = Math.min(Math.max(ry, 0), h/2);
+            if (rx > 0 && ry > 0) {   // rounded rectangle → straight edges + corner arcs
+                return `M ${x+rx} ${y} H ${x+w-rx} A ${rx} ${ry} 0 0 1 ${x+w} ${y+ry} V ${y+h-ry} A ${rx} ${ry} 0 0 1 ${x+w-rx} ${y+h} H ${x+rx} A ${rx} ${ry} 0 0 1 ${x} ${y+h-ry} V ${y+ry} A ${rx} ${ry} 0 0 1 ${x+rx} ${y} Z`;
+            }
+            return `M ${x} ${y} L ${x+w} ${y} L ${x+w} ${y+h} L ${x} ${y+h} Z`;
+        }
+        if (el.tagName === 'circle') {
+            const cx = +el.getAttribute('cx')||0, cy = +el.getAttribute('cy')||0, r = +el.getAttribute('r')||0;
+            return `M ${cx-r} ${cy} A ${r} ${r} 0 1 0 ${cx+r} ${cy} A ${r} ${r} 0 1 0 ${cx-r} ${cy} Z`;
+        }
+        if (el.tagName === 'ellipse') {
+            const cx = +el.getAttribute('cx')||0, cy = +el.getAttribute('cy')||0, rx = +el.getAttribute('rx')||0, ry = +el.getAttribute('ry')||0;
+            return `M ${cx-rx} ${cy} A ${rx} ${ry} 0 1 0 ${cx+rx} ${cy} A ${rx} ${ry} 0 1 0 ${cx-rx} ${cy} Z`;
+        }
+        return null;
+    }
+    // Replace the selected shape with a <path> of identical geometry, preserving every non-geometry
+    // attribute (id, fill, stroke, transform, …) and its z-order.
+    function convertSelectedShapeToPath() {
+        const el = selectedPath;
+        if (!isConvertibleShape(el)) return;
+        const d = shapeToPathD(el);
+        if (!d) return;
+        HistoryManager.record();
+        const path = createNS('path');
+        const GEOM = new Set(['x', 'y', 'width', 'height', 'rx', 'ry', 'cx', 'cy', 'r']);
+        for (const attr of el.attributes) if (!GEOM.has(attr.name)) path.setAttribute(attr.name, attr.value);
+        path.setAttribute('d', d);
+        el.parentNode.replaceChild(path, el);
+        syncCanvasDataUI();
+        selectElementById(path.id);
+        showToast('Converted to path');
+    }
+
     function ensureSvg() {
         let mainSvg = getSvg();
         if (!mainSvg) {
@@ -740,6 +1016,29 @@
         AutoSave.newSession();
         AutoSave.scheduleSave();
         showToast('New blank artboard ready');
+    }
+
+    // Ask before wiping the artboard (triggered by Delete while the Canvas is selected).
+    function promptClearCanvas() {
+        if (!getSvg()) return;
+        document.getElementById('clear-canvas-modal').classList.remove('hidden');
+    }
+    function closeClearCanvas() {
+        document.getElementById('clear-canvas-modal').classList.add('hidden');
+    }
+
+    // Remove every shape from the artboard. Undoable — exactly like deleting each layer by hand.
+    function clearCanvasContents() {
+        const svg = getSvg(); if (!svg) return;
+        HistoryManager.record();
+        clearSelection(); clearCanvasSelection();
+        svg.querySelectorAll('path, polygon, polyline, rect, circle, ellipse').forEach(el => el.remove());
+        selectionPlaceholder.classList.remove('hidden');
+        propertiesCard.classList.add('hidden');
+        clearHandlesOverlay();
+        syncCanvasDataUI();
+        AutoSave.scheduleSave();
+        showToast('Canvas cleared');
     }
 
     function spawnPreset(shapeType) {
@@ -791,6 +1090,8 @@
     function wireLayerList() {
         if (layerListWired) return; layerListWired = true;
         layerItemsContainer.style.position = 'relative';
+        // Pinned Canvas row → select the artboard (reachable even when shapes fill the canvas)
+        canvasLayerRow.addEventListener('click', () => selectCanvas());
         const layerList = document.getElementById('layer-list');
         // Row click → select; eye button → toggle visibility (event delegation, no inline handlers)
         layerItemsContainer.addEventListener('click', (e) => {
@@ -885,10 +1186,22 @@
         renderLayerWindow();
     }
 
+    // Keep the pinned Canvas row's visibility, dimensions and active highlight in sync.
+    function syncCanvasLayerRow() {
+        const vb = getCanvasVB();
+        if (!vb) { canvasLayerRow.classList.add('hidden'); return; }
+        canvasLayerRow.classList.remove('hidden');
+        canvasLayerDims.innerText = `${round2(vb.w)}×${round2(vb.h)}`;
+        canvasLayerRow.classList.toggle('bg-zinc-800', canvasSelected);
+        canvasLayerRow.classList.toggle('text-emerald-400', canvasSelected);
+        canvasLayerRow.classList.toggle('text-zinc-300', !canvasSelected);
+    }
+
     function syncCanvasDataUI() {
         wireLayerList();
         const mainSvg = getSvg();
-        if (!mainSvg) { layerModel = []; layerItemsContainer.replaceChildren(); layerItemsContainer.style.height = '0px'; layerCountBadge.innerText = '0'; layersEmpty.classList.remove('hidden'); return; }
+        if (!mainSvg) { layerModel = []; layerItemsContainer.replaceChildren(); layerItemsContainer.style.height = '0px'; layerCountBadge.innerText = '0'; layersEmpty.classList.remove('hidden'); syncCanvasLayerRow(); return; }
+        syncCanvasLayerRow();
 
         layerModel = Array.from(mainSvg.querySelectorAll('path, polygon, polyline, rect, circle, ellipse'));
         layerCountBadge.innerText = layerModel.length;
@@ -1056,6 +1369,7 @@
         handlesOverlay.setAttribute('viewBox', box);
         if (canvasSelected) drawCanvasHandles();
         updateCanvasReadout();
+        syncCanvasLayerRow();
     }
 
     function selectCanvas() {
@@ -1064,6 +1378,7 @@
         canvasSelected = true;
         drawCanvasHandles();
         showCanvasPanel();
+        syncCanvasLayerRow();
         showToast('Canvas selected — drag the squares to resize');
     }
     function clearCanvasSelection() {
@@ -1071,6 +1386,7 @@
         canvasSelected = false;
         clearHandlesOverlay();
         hideCanvasPanel();
+        syncCanvasLayerRow();
     }
 
     const CURSORS = { nw:'nwse-resize', se:'nwse-resize', ne:'nesw-resize', sw:'nesw-resize', n:'ns-resize', s:'ns-resize', e:'ew-resize', w:'ew-resize' };
@@ -1366,6 +1682,7 @@
         selectedPath = null; selectedHandle = null;
         clearHandlesOverlay();
         syncCanvasDataUI();
+        syncLiveCode();                         // clear the Raw Code panel (nothing selected now)
         selectionPlaceholder.classList.remove('hidden');
         propertiesCard.classList.add('hidden');
         showToast('Element deleted');
@@ -1618,7 +1935,9 @@
         didShapeInteract = true;
         dragMode = 'anchor'; dragIndex = idx;
         selectedHandle = { kind: 'anchor', index: idx };
+        clearSegmentSelection();                         // node & segment selection are mutually exclusive
         document.body.classList.add('node-dragging');   // crosshair while dragging a node
+        refreshSnapTargets();                            // snap/weld targets reflect current geometry
         HistoryManager.begin();
         drawHandles();
     }
@@ -1730,13 +2049,29 @@
     }
 
     // ---------- node deletion (keeps the layer, stitches neighbours) ----------
+    // Drop subpaths that have no drawable segment (a lone `M`, i.e. an orphan point) — these
+    // are invisible degenerate leftovers after deleting the last segment/node of a subpath.
+    function pruneLoneSubpaths(cmds) {
+        const out = [];
+        for (let i = 0; i < cmds.length; i++) {
+            if (cmds[i].type !== 'M') { out.push(cmds[i]); continue; }
+            let j = i + 1, hasDrawable = false;
+            while (j < cmds.length && cmds[j].type !== 'M') { if (cmds[j].type !== 'Z') hasDrawable = true; j++; }
+            if (hasDrawable) for (let k = i; k < j; k++) out.push(cmds[k]);
+            i = j - 1;
+        }
+        return out;
+    }
+
     function deleteSelectedAnchor() {
         if (!selectedPath || selectedPath.tagName !== 'path' || !selectedHandle) return;
         const h = activeHandles[selectedHandle.index];
         if (!h) return;
         const anchorCount = activeCommands.filter(c => c.type !== 'Z').length;
-        if (anchorCount <= 2) {
-            triggerAlert('Cannot Remove Node', 'A path needs at least two points. Use "Delete Element" to remove the whole shape.');
+        if (anchorCount <= 2) {   // a path needs 2+ points → deleting one leaves nothing meaningful
+            HistoryManager.record();
+            selectedHandle = null; clearSegmentSelection();
+            deleteSelectedElement();
             return;
         }
         HistoryManager.record();
@@ -1752,13 +2087,95 @@
         activeCommands.splice(ci, 1);
         // drop a dangling leading Z if any
         while (activeCommands.length && activeCommands[0].type === 'Z') activeCommands.shift();
-        selectedPath.setAttribute('d', serializePath(activeCommands));
+        const cleaned = pruneLoneSubpaths(activeCommands);
+        if (!cleaned.some(c => c.type !== 'M' && c.type !== 'Z')) {   // nothing drawable left
+            selectedHandle = null; clearSegmentSelection(); deleteSelectedElement(); return;
+        }
+        selectedPath.setAttribute('d', serializePath(cleaned));
         selectedHandle = null;
         clearSegmentSelection();
         buildHandles(selectedPath);
         drawHandles();
         syncLiveCode();
         showToast('Node removed — neighbours reconnected');
+    }
+
+    // Delete the double-clicked segment. Opening a closed (filled) subpath drops its fill since it
+    // no longer encloses an area; deleting an interior segment of an open path splits it in two.
+    function deleteSelectedSegment() {
+        if (!selectedPath || selectedPath.tagName !== 'path' || !selectedSegment) return;
+        const cmds = activeCommands;
+        const ci = selectedSegment.cmdIdx;
+        if (ci < 0 || ci >= cmds.length || cmds[ci].type === 'M') { clearSegmentSelection(); return; }
+
+        // Locate the subpath containing ci.
+        let subStart = 0;
+        for (let i = ci; i >= 0; i--) { if (cmds[i].type === 'M') { subStart = i; break; } }
+        let subEnd = cmds.length;                          // exclusive
+        for (let i = subStart + 1; i < cmds.length; i++) { if (cmds[i].type === 'M') { subEnd = i; break; } }
+        const sub = cmds.slice(subStart, subEnd);
+        const closed = sub.some(c => c.type === 'Z');
+        const mPoint = anchorOf(sub[0]);                   // subpath start (M anchor)
+
+        // Drawable commands of the subpath (exclude M and Z), tagged with their absolute index.
+        const drawables = [];
+        for (let i = 0; i < sub.length; i++) { if (sub[i].type !== 'M' && sub[i].type !== 'Z') drawables.push({ cmd: sub[i], abs: subStart + i }); }
+        if (!drawables.length) { clearSegmentSelection(); return; }
+
+        // Edge cycle: drawables, plus the implicit Z-edge (straight line back to M) when closed.
+        const E = drawables.map(d => d.cmd);
+        if (closed) E.push({ type: 'L', args: [mPoint.x, mPoint.y] });
+        let removedIdx = cmds[ci].type === 'Z' ? E.length - 1 : drawables.findIndex(d => d.abs === ci);
+        if (removedIdx < 0) { clearSegmentSelection(); return; }
+
+        HistoryManager.record();
+        let newSub;
+        if (closed) {
+            // Open the loop: start at the removed edge's END vertex, walk the rest cyclically.
+            const startV = anchorOf(E[removedIdx]);
+            const ordered = [];
+            for (let j = 1; j < E.length; j++) ordered.push(E[(removedIdx + j) % E.length]);
+            newSub = [{ type: 'M', args: [startV.x, startV.y] }, ...ordered];
+        } else {
+            // Open path: split around the removed drawable (degenerate M-only halves are dropped).
+            const before = drawables.slice(0, removedIdx).map(d => d.cmd);
+            const after  = drawables.slice(removedIdx + 1).map(d => d.cmd);
+            const pkEnd = anchorOf(drawables[removedIdx].cmd);
+            newSub = [];
+            if (before.length) newSub.push({ type: 'M', args: [mPoint.x, mPoint.y] }, ...before);
+            if (after.length)  newSub.push({ type: 'M', args: [pkEnd.x, pkEnd.y] }, ...after);
+        }
+
+        const next = pruneLoneSubpaths(cmds.slice(0, subStart).concat(newSub, cmds.slice(subEnd)));
+        if (!next.some(c => c.type !== 'M' && c.type !== 'Z')) {   // nothing left to draw → drop the element
+            selectedSegment = null;
+            deleteSelectedElement();
+            return;
+        }
+        selectedPath.setAttribute('d', serializePath(next));
+        if (!next.some(c => c.type === 'Z')) {             // no longer enclosed → drop fill; recolor stroke
+            const prevFill = selectedPath.getAttribute('fill');
+            selectedPath.setAttribute('fill', 'none');
+            // Take the former fill colour as the stroke so the opened line stays visible
+            // (a filled shape's stroke is usually white and would vanish on the canvas).
+            if (prevFill && prevFill !== 'none') {
+                selectedPath.setAttribute('stroke', prevFill);
+                if (!selectedPath.getAttribute('stroke-width')) selectedPath.setAttribute('stroke-width', '2');
+            } else {
+                const stroke = selectedPath.getAttribute('stroke');
+                if (!stroke || stroke === 'none') { selectedPath.setAttribute('stroke', '#10b981'); selectedPath.setAttribute('stroke-width', selectedPath.getAttribute('stroke-width') || '2'); }
+            }
+            selectedPath.setAttribute('stroke-linecap', 'round');
+            selectedPath.setAttribute('stroke-linejoin', 'round');
+        }
+        selectedHandle = null;
+        clearSegmentSelection();
+        buildHandles(selectedPath);
+        drawHandles();
+        syncLiveCode();
+        syncCanvasDataUI();
+        refreshSnapTargets();
+        showToast('Segment deleted');
     }
 
     // ---------- node insertion (double-click a straight segment) ----------
@@ -2086,20 +2503,26 @@
         } else if (currentMode === 'draw-arc') {
             const snap = findSnapNode(e.clientX, e.clientY);
             const pt = snap ? { x: snap.ux, y: snap.uy } : snapped;
-            if (drawingPoints.length === 0) { drawingPoints.push(pt); renderDrawingPreview(); return; }
-            const S = drawingPoints[0], E = pt;
-            if (Math.hypot(E.x - S.x, E.y - S.y) < 2) { showToast('Arc too small — click farther'); return; }
-            HistoryManager.record();
-            const d = serializePath(toAbsolute(parsePath(`M ${S.x} ${S.y} ${serializePath([arcCommandThrough(S, E, null)])}`)));
-            const p = createNS('path');
-            p.id = 'arc-' + generateId().split('-')[1];
-            p.setAttribute('d', d);
-            p.setAttribute('fill', 'none'); p.setAttribute('stroke', '#10b981'); p.setAttribute('stroke-width', '2');
-            p.setAttribute('stroke-linecap', 'round');
-            mainSvg.appendChild(p);
-            drawingPoints = []; clearHandlesOverlay();
-            syncCanvasDataUI(); switchCurrentEditorMode('select'); selectElementById(p.id);
-            showToast('Arc created');
+            // First point: if it lands on an open path's end, remember it so we can weld & close that path
+            if (drawingPoints.length === 0) {
+                penAttach = (snap && snap.openEnd) ? { el: snap.el, end: snap.openEnd } : null;
+                drawingPoints.push(pt); renderDrawingPreview(); return;
+            }
+            const last = drawingPoints[drawingPoints.length - 1];
+            if (Math.hypot(pt.x - last.x, pt.y - last.y) < 2) { showToast('Arc too small — click farther'); return; }
+            // Landing on the OTHER open end of the attached path → weld the whole arc chain in and close it
+            if (penAttach && snap && snap.el === penAttach.el && snap.openEnd && snap.openEnd !== penAttach.end) {
+                finishArcMerge([...drawingPoints, pt]);
+                return;
+            }
+            // Clicking back on the first point closes the chain of arcs into a filled shape
+            const first = drawingPoints[0];
+            if (drawingPoints.length >= 2 && Math.hypot(pt.x - first.x, pt.y - first.y) <= 10 / zoomLevel) {
+                finishDrawingArc(true);
+                return;
+            }
+            drawingPoints.push(pt);   // keep the tool active and chain the next arc from here
+            renderDrawingPreview();
         } else if (currentMode === 'draw-rect') {
             HistoryManager.record();
             const r = createNS('rect');
@@ -2123,19 +2546,31 @@
     function renderDrawingPreview(cursor, snapNode) {
         clearHandlesOverlay();
         if (currentMode === 'draw-arc') {
-            if (drawingPoints.length === 1 && cursor && Math.hypot(cursor.x - drawingPoints[0].x, cursor.y - drawingPoints[0].y) >= 2) {
-                const d = `M ${drawingPoints[0].x} ${drawingPoints[0].y} ${serializePath([arcCommandThrough(drawingPoints[0], cursor, null)])}`;
-                const preview = createNS('path');
-                preview.setAttribute('d', d); preview.setAttribute('fill', 'none');
-                preview.setAttribute('stroke', '#10b981'); preview.setAttribute('stroke-width', '2');
-                preview.setAttribute('stroke-dasharray', '4,4');
-                handlesOverlay.appendChild(preview);
-            }
             if (drawingPoints.length) {
-                const c = createNS('circle');
-                c.setAttribute('cx', drawingPoints[0].x); c.setAttribute('cy', drawingPoints[0].y); c.setAttribute('r', 5);
-                c.setAttribute('class', 'drawing-indicator');
-                handlesOverlay.appendChild(c);
+                // arcs already placed in this chain (solid)
+                if (drawingPoints.length >= 2) {
+                    let d = `M ${drawingPoints[0].x} ${drawingPoints[0].y}`;
+                    for (let i = 1; i < drawingPoints.length; i++) d += ' ' + serializePath([arcCommandThrough(drawingPoints[i - 1], drawingPoints[i], null)]);
+                    const committed = createNS('path');
+                    committed.setAttribute('d', d); committed.setAttribute('fill', 'none');
+                    committed.setAttribute('stroke', '#10b981'); committed.setAttribute('stroke-width', '2');
+                    handlesOverlay.appendChild(committed);
+                }
+                // rubber-band arc from the last anchor to the cursor (dashed)
+                const last = drawingPoints[drawingPoints.length - 1];
+                if (cursor && Math.hypot(cursor.x - last.x, cursor.y - last.y) >= 2) {
+                    const rb = createNS('path');
+                    rb.setAttribute('d', `M ${last.x} ${last.y} ${serializePath([arcCommandThrough(last, cursor, null)])}`);
+                    rb.setAttribute('fill', 'none'); rb.setAttribute('stroke', '#10b981');
+                    rb.setAttribute('stroke-width', '2'); rb.setAttribute('stroke-dasharray', '4,4');
+                    handlesOverlay.appendChild(rb);
+                }
+                drawingPoints.forEach(pt => {
+                    const c = createNS('circle');
+                    c.setAttribute('cx', pt.x); c.setAttribute('cy', pt.y); c.setAttribute('r', 5);
+                    c.setAttribute('class', 'drawing-indicator');
+                    handlesOverlay.appendChild(c);
+                });
             }
             if (snapNode) {
                 const sz = 12 / zoomLevel;
@@ -2196,6 +2631,37 @@
         showToast('Shape connected & closed');
     }
 
+    // Weld a freshly-drawn chain of arcs into path P and close it into one filled shape.
+    // `anchors` (user space, ≥2 points) runs from the end snapped onto P's `penAttach.end`
+    // through every intermediate anchor to the end snapped onto P's OTHER open end.
+    function finishArcMerge(anchors) {
+        const P = penAttach.el;
+        HistoryManager.record();
+        // Append one arc command per anchor pair. P's `d` always ends at its 'end' node:
+        //  · attached on P's 'end'  → anchors[0] is that node; append arcs forward (a→b).
+        //  · attached on P's 'start'→ P actually ends at anchors[last]; append the arcs in
+        //    reverse (b→a, same curve with the sweep flag flipped) to walk back to the start.
+        let d = P.getAttribute('d') || '';
+        const appendArc = (from, to, reverse) => {
+            const arc = arcCommandThrough(from, to, null);   // {type:'A', args:[rx,ry,rot,large,sweep,x,y]}
+            const sweep = reverse ? (arc.args[4] ? 0 : 1) : arc.args[4];
+            const endUser = reverse ? from : to;             // reversed arc ends where the forward one started
+            const lp = svgUserToLocal(P, endUser.x, endUser.y);
+            d += ` A ${round2(arc.args[0])} ${round2(arc.args[1])} ${arc.args[2]} ${arc.args[3]} ${sweep} ${round2(lp.x)} ${round2(lp.y)}`;
+        };
+        if (penAttach.end === 'end') {
+            for (let i = 1; i < anchors.length; i++) appendArc(anchors[i - 1], anchors[i], false);
+        } else {
+            for (let i = anchors.length - 1; i >= 1; i--) appendArc(anchors[i - 1], anchors[i], true);
+        }
+        d += ' Z';
+        P.setAttribute('d', serializePath(toAbsolute(parsePath(d))));
+        if (!P.getAttribute('fill') || P.getAttribute('fill') === 'none') P.setAttribute('fill', '#10b981');
+        drawingPoints = []; penAttach = null; clearHandlesOverlay();
+        syncCanvasDataUI(); switchCurrentEditorMode('select'); selectElementById(P.id);
+        showToast('Shape connected & closed');
+    }
+
     // closed=true → filled shape ending in Z; closed=false → open stroked path (a line/curve)
     function finishDrawingPath(closed) {
         if (drawingPoints.length < 2) { drawingPoints = []; clearHandlesOverlay(); showToast('Drawing cancelled (need 2+ points)'); return; }
@@ -2216,6 +2682,29 @@
         showToast(closed ? 'Closed shape saved' : 'Open path saved');
     }
 
+    // Commit the chained arc anchors as one path. closed=true adds a final arc back
+    // to the first point and fills it; closed=false leaves an open stroked arc path.
+    function finishDrawingArc(closed) {
+        if (drawingPoints.length < 2) { drawingPoints = []; penAttach = null; clearHandlesOverlay(); showToast('Drawing cancelled (need 2+ points)'); return; }
+        HistoryManager.record();
+        let d = `M ${drawingPoints[0].x} ${drawingPoints[0].y}`;
+        for (let i = 1; i < drawingPoints.length; i++) d += ' ' + serializePath([arcCommandThrough(drawingPoints[i - 1], drawingPoints[i], null)]);
+        if (closed) {
+            d += ' ' + serializePath([arcCommandThrough(drawingPoints[drawingPoints.length - 1], drawingPoints[0], null)]) + ' Z';
+        }
+        const p = createNS('path');
+        p.id = 'arc-' + generateId().split('-')[1];
+        p.setAttribute('d', serializePath(toAbsolute(parsePath(d))));
+        p.setAttribute('fill', closed ? '#10b981' : 'none');
+        p.setAttribute('stroke', closed ? '#ffffff' : '#10b981');
+        p.setAttribute('stroke-width', '2');
+        if (!closed) { p.setAttribute('stroke-linecap', 'round'); p.setAttribute('stroke-linejoin', 'round'); }
+        getSvg().appendChild(p);
+        drawingPoints = []; penAttach = null; clearHandlesOverlay();
+        syncCanvasDataUI(); switchCurrentEditorMode('select'); selectElementById(p.id);
+        showToast(closed ? 'Closed shape saved' : 'Arc path saved');
+    }
+
     // =============================================================
     //  GLOBAL MOUSE MOVEMENT
     // =============================================================
@@ -2234,9 +2723,19 @@
         if (dragMode === 'marquee') { updateMarqueeBox(marqueeOrigin.x, marqueeOrigin.y, e.clientX, e.clientY); return; }
 
         if (currentMode === 'draw-path' || currentMode === 'draw-arc') {
-            const snap = findSnapNode(e.clientX, e.clientY);
+            let snap = findSnapNode(e.clientX, e.clientY);
             const u = clientToSvgUser(e.clientX, e.clientY);
-            const cursor = snap ? { x: snap.ux, y: snap.uy } : snapMaybe(u.x, u.y);
+            let cursor = snap ? { x: snap.ux, y: snap.uy } : snapMaybe(u.x, u.y);
+            // Line/Arc tools: also flag our OWN first point once we're close enough to close the shape,
+            // so the receiving node enlarges to show it's ready to accept (e.g. closing a triangle).
+            const minToClose = currentMode === 'draw-path' ? 3 : 2;
+            if (!snap && drawingPoints.length >= minToClose) {
+                const first = drawingPoints[0];
+                if (Math.hypot(cursor.x - first.x, cursor.y - first.y) <= 10 / zoomLevel) {
+                    snap = { ux: first.x, uy: first.y };
+                    cursor = { x: first.x, y: first.y };
+                }
+            }
             renderDrawingPreview(cursor, snap);
             return;
         }
@@ -2248,6 +2747,8 @@
             if (document.getElementById('snap-toggle').checked) { dx = Math.round(dx/10)*10; dy = Math.round(dy/10)*10; }
             groupDragStart.items.forEach(it => setTransformState(it.el, { tx: it.tx + dx, ty: it.ty + dy, deg: it.deg, sc: it.sc }));
             drawMultiSelection();
+            const gpair = findGroupSnapPair();
+            showSnapHighlight(gpair && gpair.target);   // after drawMultiSelection (which wipes the overlay)
             return;
         }
 
@@ -2262,11 +2763,21 @@
             // Handles' local coords don't change during a translate — only the group transform.
             if (overlayGroup) overlayGroup.setAttribute('transform', selectedPath.getAttribute('transform') || '');
             else drawHandles();
+            const spair = findElementSnapPair(selectedPath);
+            showSnapHighlight(spair && spair.target);   // after the handle refresh so it survives
             // syncLiveCode() is deferred to drag end (see handleDragEnd)
         } else if (dragMode === 'anchor') {
             moveAnchor(dragIndex, clientToLocal(selectedPath, e.clientX, e.clientY));
             buildHandles(selectedPath);   // refresh cached handle positions so the dot tracks the corner
             refreshHandlesAfterMove();
+            const dh = activeHandles[dragIndex];
+            const cand = dh ? anchorSnapCandidate(e.clientX, e.clientY, selectedPath, dh.cmdIdx) : null;
+            if (cand) {                    // live-snap the dragged anchor exactly onto the target
+                moveAnchor(dragIndex, svgUserToLocal(selectedPath, cand.ux, cand.uy));
+                buildHandles(selectedPath);
+                refreshHandlesAfterMove();
+            }
+            showSnapHighlight(cand);       // after the handle refresh (drawHandles wipes the overlay)
         } else if (dragMode === 'control') {
             moveControl(dragIndex, clientToLocal(selectedPath, e.clientX, e.clientY));
             buildHandles(selectedPath);   // refresh cached handle positions so the dot tracks the mouse
@@ -2289,12 +2800,54 @@
         }
     }
 
-    function handleDragEnd() {
+    function handleDragEnd(e) {
+        clearSnapHighlight();
+        const hasPt = e && typeof e.clientX === 'number';
         if (dragMode === 'marquee') { finalizeMarquee(); }
-        else if (dragMode === 'group') { HistoryManager.commit(); showToast(`Moved ${selection.length} layers`); syncCanvasDataUI(); }
-        else if (dragMode === 'anchor' || dragMode === 'control') { HistoryManager.commit(); showToast('Node adjusted'); drawHandles(); syncLiveCode(); syncCanvasDataUI(); }
+        else if (dragMode === 'group') {
+            // Align-only: snap the whole group so the nearest member/target pair coincides (no merge).
+            if (hasPt) {
+                const pair = findGroupSnapPair();
+                if (pair) {
+                    const dx = pair.target.ux - pair.el.ux, dy = pair.target.uy - pair.el.uy;
+                    selection.forEach(el => { const st = getTransformState(el); setTransformState(el, { tx: st.tx + dx, ty: st.ty + dy }); });
+                    drawMultiSelection();
+                }
+            }
+            HistoryManager.commit(); showToast(`Moved ${selection.length} layers`); syncCanvasDataUI();
+        }
+        else if (dragMode === 'anchor' || dragMode === 'control') {
+            if (dragMode === 'anchor' && selectedPath && hasPt) {
+                const dh = activeHandles[dragIndex];
+                if (dh) {
+                    const cmdIdx = dh.cmdIdx;
+                    const cand = anchorSnapCandidate(e.clientX, e.clientY, selectedPath, cmdIdx);
+                    if (cand) {                       // position exactly, then weld/merge if applicable
+                        moveAnchor(dragIndex, svgUserToLocal(selectedPath, cand.ux, cand.uy));
+                        buildHandles(selectedPath);
+                        weldOnRelease(selectedPath, cmdIdx, cand);
+                    }
+                }
+            }
+            HistoryManager.commit(); showToast('Node adjusted'); drawHandles(); syncLiveCode(); syncCanvasDataUI();
+        }
         else if (dragMode === 'arc-radius') { HistoryManager.commit(); showToast('Arc radius changed'); drawHandles(); syncLiveCode(); syncCanvasDataUI(); }
-        else if (dragMode === 'shape') { HistoryManager.commit(); showToast('Element moved'); drawHandles(); syncLiveCode(); syncCanvasDataUI(); }
+        else if (dragMode === 'shape') {
+            if (selectedPath && hasPt) {
+                const pair = findElementSnapPair(selectedPath);
+                if (pair) {
+                    // Translate so the paired nodes coincide.
+                    const st = getTransformState(selectedPath);
+                    setTransformState(selectedPath, { tx: st.tx + (pair.target.ux - pair.el.ux), ty: st.ty + (pair.target.uy - pair.el.uy) });
+                    // Open-end→open-end (paths) → merge (bakes the transform); else align only.
+                    if (selectedPath.tagName === 'path' && pair.el.openEnd &&
+                        pair.target.el && pair.target.el.tagName === 'path' && pair.target.openEnd) {
+                        mergeOpenPaths(selectedPath, pair.el.openEnd, pair.target.el, pair.target.openEnd);
+                    }
+                }
+            }
+            HistoryManager.commit(); showToast('Element moved'); drawHandles(); syncLiveCode(); syncCanvasDataUI();
+        }
         else if (dragMode === 'canvas-resize') { HistoryManager.commit(); showToast('Canvas resized'); }
         if (dragMode === 'pan') document.getElementById('viewport-area').style.cursor = 'default';
         document.body.classList.remove('node-dragging');
@@ -2345,16 +2898,26 @@
                 const u = clientToSvgUser(e.clientX, e.clientY);
                 groupDragStart = { ux: u.x, uy: u.y, items: selection.map(s => { const t = getTransformState(s); return { el: s, tx: t.tx, ty: t.ty, deg: t.deg, sc: t.sc }; }) };
                 dragMode = 'group';
+                refreshSnapTargets();          // targets reflect geometry before the group moves
                 HistoryManager.begin();
                 return;
             }
 
             // Otherwise select just this one and start a single-shape move
-            if (!selectedPath || selectedPath.id !== el.id || selection.length > 1) selectElementById(el.id);
+            if (!selectedPath || selectedPath.id !== el.id || selection.length > 1) {
+                selectElementById(el.id);          // clears any node sub-selection internally
+            } else if (selectedHandle || selectedSegment) {
+                // Same element already selected, but a node/segment was sub-selected → clicking the
+                // body clears it so the next Delete removes the whole element, not just the node.
+                selectedHandle = null;
+                clearSegmentSelection();
+                drawHandles();
+            }
             const u = clientToSvgUser(e.clientX, e.clientY);
             const { tx, ty, deg } = getTransformState(selectedPath);
             shapeDragStart = { ux: u.x, uy: u.y, tx, ty, deg };
             dragMode = 'shape';
+            refreshSnapTargets();              // targets reflect geometry before the element moves
             HistoryManager.begin();
         });
 
@@ -2400,13 +2963,17 @@
                 contextMenu.style.top = `${e.clientY}px`;
                 contextMenu.classList.remove('hidden');
                 ctxDeleteNode.classList.toggle('hidden', !(selectedHandle && selectedHandle.kind === 'anchor' && selectedPath.tagName === 'path'));
+                ctxConvertPath.classList.toggle('hidden', !isConvertibleShape(selectedPath));
             }
         });
-        document.addEventListener('click', () => contextMenu.classList.add('hidden'));
+        // Capture phase so a bubble-phase stopPropagation (e.g. empty-artboard click) can't keep the
+        // menu open. Right-click emits `contextmenu`, not `click`, so this never closes it on open.
+        document.addEventListener('click', () => contextMenu.classList.add('hidden'), true);
 
         ctxDeleteNode.addEventListener('click', () => deleteSelectedAnchor());
         ctxDeleteElement.addEventListener('click', () => { HistoryManager.record(); deleteSelectedElement(); });
         ctxDuplicateElement.addEventListener('click', duplicateSelected);
+        ctxConvertPath.addEventListener('click', convertSelectedShapeToPath);
         ctxBringFront.addEventListener('click', () => { if (!selectedPath) return; HistoryManager.record(); selectedPath.parentNode.appendChild(selectedPath); drawHandles(); syncCanvasDataUI(); showToast('Moved to front'); });
         ctxSendBack.addEventListener('click', () => { if (!selectedPath) return; HistoryManager.record(); const p = selectedPath.parentNode; p.insertBefore(selectedPath, p.firstChild); drawHandles(); syncCanvasDataUI(); showToast('Moved to back'); });
 
@@ -2434,21 +3001,27 @@
                 e.preventDefault();
                 if (selection.length > 1) {
                     HistoryManager.record(); const n = selection.length; selection.forEach(el => el.remove()); clearSelection(); syncCanvasDataUI(); showToast(`Deleted ${n} layers`);
+                } else if (selectedSegment && selectedPath && selectedPath.tagName === 'path') {
+                    deleteSelectedSegment();                    // delete the double-clicked segment
                 } else if (selectedHandle && selectedHandle.kind === 'anchor' && selectedPath && selectedPath.tagName === 'path') {
                     deleteSelectedAnchor();                     // delete just the node
                 } else if (selectedPath) {
                     HistoryManager.record(); deleteSelectedElement();
+                } else if (canvasSelected) {
+                    promptClearCanvas();                        // Canvas selected → confirm before clearing
                 }
                 return;
             }
             if (e.key === 'Escape') {
+                if (!document.getElementById('clear-canvas-modal').classList.contains('hidden')) { closeClearCanvas(); return; }
                 if (!document.getElementById('help-modal').classList.contains('hidden')) { closeHelp(); return; }
                 if (!document.getElementById('changelog-modal').classList.contains('hidden')) { closeChangelog(); return; }
                 if (!document.getElementById('cheatsheet-modal').classList.contains('hidden')) { closeCheatSheet(); return; }
                 if (!document.getElementById('export-modal').classList.contains('hidden')) { closeExportModal(); return; }
-                if (currentMode === 'draw-path') finishDrawingPath(); else { clearSelection(); clearCanvasSelection(); switchCurrentEditorMode('select'); } return;
+                if (currentMode === 'draw-path') finishDrawingPath(); else if (currentMode === 'draw-arc') finishDrawingArc(false); else { clearSelection(); clearCanvasSelection(); switchCurrentEditorMode('select'); } return;
             }
             if (e.key === 'Enter' && currentMode === 'draw-path') { e.preventDefault(); finishDrawingPath(); return; }
+            if (e.key === 'Enter' && currentMode === 'draw-arc') { e.preventDefault(); finishDrawingArc(false); return; }
             if (['ArrowUp','ArrowDown','ArrowLeft','ArrowRight'].includes(e.key) && (selectedPath || selection.length > 1)) {
                 e.preventDefault();
                 HistoryManager.record();
@@ -2631,12 +3204,16 @@
         const base = 'px-3 h-8 rounded-lg text-xs font-medium flex items-center gap-1.5 transition shrink-0 text-zinc-400 hover:text-zinc-200 hover:bg-zinc-800/50';
         const active = 'px-3 h-8 rounded-lg text-xs font-medium flex items-center gap-1.5 transition shrink-0 bg-emerald-500 text-zinc-950';
         [toolSelect, toolNodes, btnDrawMenu].forEach(b => b.className = base);
+        // Reset the Draw menu back to its neutral label; draw modes re-label it below.
+        document.getElementById('tool-draw-icon').className = 'fa-solid fa-pen-nib';
+        document.getElementById('tool-draw-label').innerText = 'Draw';
         noticeBar.classList.add('hidden');
         drawingPoints = []; penAttach = null;
         clearSegmentSelection();
 
         if (mode === 'select') {
             toolSelect.className = active;
+            refreshSnapTargets();          // weld targets available for whole-element drags
             if (selectedPath) { buildHandles(selectedPath); drawHandles(); }
             else if (canvasSelected) drawCanvasHandles();
             else clearHandlesOverlay();
@@ -2644,6 +3221,7 @@
             clearCanvasSelection();
             if (!selectedPath) { triggerAlert('No Selection', 'Select an element first, then switch to Node Sculptor to edit its points.'); switchCurrentEditorMode('select'); return; }
             toolNodes.className = active;
+            refreshSnapTargets();          // weld targets available for node drags
             noticeText.innerText = 'Node Sculptor: drag red dots to reshape · blue dots bend curves · amber diamonds resize arcs · double-click a segment to change its type';
             showModeNotice();
             buildHandles(selectedPath); drawHandles();
@@ -2653,7 +3231,7 @@
             btnDrawMenu.className = active;
             setDrawMenuTool(mode);
             if (mode === 'draw-path')   { penSnapNodes = collectSnapNodes(); noticeText.innerText = 'Line Tool: click to place points · click an existing node (square) to connect · click the first point or another end to close · Esc/Enter to finish'; }
-            if (mode === 'draw-arc')    { penSnapNodes = collectSnapNodes(); noticeText.innerText = 'Arc Tool: click a start point, then an end point · snap to existing nodes to connect · Esc to cancel'; }
+            if (mode === 'draw-arc')    { penSnapNodes = collectSnapNodes(); noticeText.innerText = 'Arc Tool: click points to chain arcs · snap to existing nodes to connect · click the first point or another end to close · Esc/Enter to finish'; }
             if (mode === 'draw-rect')   { noticeText.innerText = 'Rectangle: click on the canvas to drop a rectangle.'; }
             if (mode === 'draw-circle') { noticeText.innerText = 'Circle: click on the canvas to drop a circle.'; }
             showModeNotice();
@@ -2809,17 +3387,27 @@
     // =============================================================
     function setupDragAndDrop() {
         const dropOverlay = document.getElementById('drag-drop-zone');
-        window.addEventListener('dragenter', (e) => { e.preventDefault(); dropOverlay.classList.remove('opacity-0'); dropOverlay.classList.add('opacity-100'); });
-        dropOverlay.addEventListener('dragover', (e) => e.preventDefault());
-        dropOverlay.addEventListener('dragleave', (e) => { e.preventDefault(); if (e.relatedTarget === null) { dropOverlay.classList.remove('opacity-100'); dropOverlay.classList.add('opacity-0'); } });
-        dropOverlay.addEventListener('drop', (e) => {
-            e.preventDefault(); dropOverlay.classList.remove('opacity-100'); dropOverlay.classList.add('opacity-0');
+        const showOverlay = () => { dropOverlay.classList.remove('opacity-0'); dropOverlay.classList.add('opacity-100'); };
+        const hideOverlay = () => { dropOverlay.classList.remove('opacity-100'); dropOverlay.classList.add('opacity-0'); };
+        // Listeners must live on window, not the overlay: the overlay is pointer-events:none,
+        // so drag events never reach it. dragover MUST preventDefault or the browser navigates
+        // to the dropped file (opening it in a new tab) instead of letting us import it.
+        window.addEventListener('dragenter', (e) => { e.preventDefault(); showOverlay(); });
+        window.addEventListener('dragover', (e) => { e.preventDefault(); });
+        window.addEventListener('dragleave', (e) => { e.preventDefault(); if (e.relatedTarget === null) hideOverlay(); });
+        window.addEventListener('drop', (e) => {
+            e.preventDefault(); hideOverlay();
             const file = e.dataTransfer.files[0];
-            if (file && (file.type === 'image/svg+xml' || file.name.endsWith('.svg'))) loadSvgFile(file);
+            if (!file) return; // internal / non-file drag — just dismiss the overlay
+            if (file.type === 'image/svg+xml' || file.name.endsWith('.svg')) loadSvgFile(file);
             else triggerAlert('Unsupported Format', 'Only valid SVG vector files are supported.');
         });
         document.getElementById('svg-import').addEventListener('change', (e) => { const f = e.target.files[0]; if (f) loadSvgFile(f); e.target.value = ''; });
         document.getElementById('btn-new-image').addEventListener('click', newBlankImage);
+        document.getElementById('clear-canvas-confirm').addEventListener('click', () => {
+            closeClearCanvas();
+            clearCanvasContents();
+        });
         document.getElementById('btn-new-image-top').addEventListener('click', () => {
             const svg = getSvg();
             const hasContent = svg && svg.querySelector('path, rect, circle, ellipse, polygon, polyline');
