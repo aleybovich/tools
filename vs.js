@@ -47,6 +47,7 @@
 
     // Pen drawing
     let drawingPoints = [];
+    let lineStartSnap = null;               // snap node the Line tool's first click landed on (for line→path joining)
     let penSnapNodes = [];                  // snap targets (existing anchors) collected on pen entry
     let penSnapGrid = null;                 // Map<cellKey, node[]> uniform spatial grid over penSnapNodes
     let penSnapCell = 32;                   // grid cell size in svg-user units
@@ -93,18 +94,23 @@
 
     const toolSelect = document.getElementById('tool-select');
     const toolNodes = document.getElementById('tool-nodes');
-    const btnDrawMenu = document.getElementById('tool-draw-menu');
-    const drawDropdown = document.getElementById('tool-draw-dropdown');
-    const DRAW_TOOLS = {
-        'draw-path':   { label: 'Line',      icon: 'fa-solid fa-pen-nib' },
-        'draw-arc':    { label: 'Arc',       icon: 'fa-solid fa-bezier-curve' },
-        'draw-rect':   { label: 'Rectangle', icon: 'fa-regular fa-square' },
-        'draw-circle': { label: 'Circle',    icon: 'fa-regular fa-circle' },
+    // Hand-drawn shape icons for the floating draw toolbar. `currentColor` makes them track
+    // each button's text colour, so hover / active / light-dark theming all work for free.
+    const ICON_ATTRS = 'viewBox="0 0 24 24" width="17" height="17" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"';
+    const NODE_DOT = (x, y) => `<circle cx="${x}" cy="${y}" r="1.7" fill="currentColor" stroke="none"/>`;
+    const DRAW_TOOL_ICONS = {
+        'draw-path':    `<svg ${ICON_ATTRS}><polyline points="4,18 10,8 15,14 20,5"/>${NODE_DOT(4,18)}${NODE_DOT(10,8)}${NODE_DOT(15,14)}${NODE_DOT(20,5)}</svg>`,
+        'draw-line':    `<svg ${ICON_ATTRS}><line x1="5" y1="19" x2="19" y2="5"/>${NODE_DOT(5,19)}${NODE_DOT(19,5)}</svg>`,
+        'draw-arc':     `<svg ${ICON_ATTRS}><path d="M4 18 A 13 13 0 0 1 20 6"/>${NODE_DOT(4,18)}${NODE_DOT(20,6)}</svg>`,
+        'draw-rect':    `<svg ${ICON_ATTRS}><rect x="4" y="6" width="16" height="12" rx="1.5"/></svg>`,
+        'draw-circle':  `<svg ${ICON_ATTRS}><circle cx="12" cy="12" r="8"/></svg>`,
+        'draw-ellipse': `<svg ${ICON_ATTRS}><ellipse cx="12" cy="12" rx="9" ry="6"/></svg>`,
     };
-    function setDrawMenuTool(mode) {
-        const t = DRAW_TOOLS[mode]; if (!t) return;
-        document.getElementById('tool-draw-icon').className = t.icon;
-        document.getElementById('tool-draw-label').innerText = t.label;
+    // Populate the floating toolbar buttons with their SVG icons.
+    function paintDrawToolIcons() {
+        document.querySelectorAll('.draw-tool-btn').forEach(b => {
+            const ic = DRAW_TOOL_ICONS[b.dataset.draw]; if (ic) b.innerHTML = ic;
+        });
     }
     const btnUndo = document.getElementById('action-undo');
     const btnRedo = document.getElementById('action-redo');
@@ -421,6 +427,13 @@
             const cx = +el.getAttribute('cx')||0, cy = +el.getAttribute('cy')||0, rx = +el.getAttribute('rx')||0, ry = +el.getAttribute('ry')||0;
             [[cx+rx,cy],[cx-rx,cy],[cx,cy+ry],[cx,cy-ry]].forEach(([lx,ly]) => push(M, lx, ly, el, null));
         });
+        svg.querySelectorAll('line').forEach(ln => {
+            if (ln.style.display === 'none') return;
+            const M = matOf(ln); if (!M) return;
+            const x1 = +ln.getAttribute('x1')||0, y1 = +ln.getAttribute('y1')||0, x2 = +ln.getAttribute('x2')||0, y2 = +ln.getAttribute('y2')||0;
+            push(M, x1, y1, ln, 'start');   // both endpoints are open ends (used for line→path merging)
+            push(M, x2, y2, ln, 'end');
+        });
         penSnapGrid = grid;
         return nodes;
     }
@@ -502,6 +515,10 @@
         } else if (el.tagName === 'ellipse') {
             const cx = +el.getAttribute('cx')||0, cy = +el.getAttribute('cy')||0, rx = +el.getAttribute('rx')||0, ry = +el.getAttribute('ry')||0;
             [[cx+rx,cy],[cx-rx,cy],[cx,cy+ry],[cx,cy-ry]].forEach(([lx,ly]) => { const u = toU(lx,ly); out.push({ ux:u.ux, uy:u.uy, el, openEnd:null }); });
+        } else if (el.tagName === 'line') {
+            const x1 = +el.getAttribute('x1')||0, y1 = +el.getAttribute('y1')||0, x2 = +el.getAttribute('x2')||0, y2 = +el.getAttribute('y2')||0;
+            let u = toU(x1,y1); out.push({ ux:u.ux, uy:u.uy, el, openEnd:'start' });
+            u = toU(x2,y2); out.push({ ux:u.ux, uy:u.uy, el, openEnd:'end' });
         }
         return out;
     }
@@ -793,7 +810,7 @@
             const svg = getSvg();
             if (!svg) return;
             // Don't persist an empty artboard (no shapes) — nothing worth restoring.
-            if (!svg.querySelector('path, polygon, polyline, rect, circle, ellipse')) return;
+            if (!svg.querySelector('path, polygon, polyline, rect, circle, ellipse, line')) return;
             try {
                 const db = await this.ensureDb();
                 const svgString = new XMLSerializer().serializeToString(svg);
@@ -871,7 +888,7 @@
     function initTheme() { applyTheme(currentTheme()); }
 
     window.onload = function () {
-        initTheme(); initVersion(); registerGlobalEvents(); setupDragAndDrop();
+        initTheme(); initVersion(); paintDrawToolIcons(); registerGlobalEvents(); setupDragAndDrop();
         AutoSave.open().then(() => checkSavedOnSplash()).catch(() => {});
         document.getElementById('btn-continue-saved').addEventListener('click', openSavedPanel);
         document.getElementById('btn-open-saved-top').addEventListener('click', openSavedPanel);
@@ -912,7 +929,7 @@
         mainSvg.setAttribute('height', dims[3]);
         handlesOverlay.setAttribute('viewBox', viewBox);
 
-        mainSvg.querySelectorAll('path, polygon, polyline, rect, circle, ellipse').forEach(t => {
+        mainSvg.querySelectorAll('path, polygon, polyline, rect, circle, ellipse, line').forEach(t => {
             if (!t.id) t.id = generateId();
             if (t.tagName === 'polygon' || t.tagName === 'polyline') convertPolygonToPath(t);
         });
@@ -1032,7 +1049,7 @@
         const svg = getSvg(); if (!svg) return;
         HistoryManager.record();
         clearSelection(); clearCanvasSelection();
-        svg.querySelectorAll('path, polygon, polyline, rect, circle, ellipse').forEach(el => el.remove());
+        svg.querySelectorAll('path, polygon, polyline, rect, circle, ellipse, line').forEach(el => el.remove());
         selectionPlaceholder.classList.remove('hidden');
         propertiesCard.classList.add('hidden');
         clearHandlesOverlay();
@@ -1179,7 +1196,11 @@
         const idx = layerModel.findIndex(n => n.id === id);
         if (idx < 0) return;
         const rowH = measureLayerRowHeight();
-        const top = idx * rowH;
+        // Rows are positioned inside layerItemsContainer, which sits below the pinned Canvas
+        // row and the list padding — offset the target by that container's position in the
+        // scroll content, or the row lands short of the viewport.
+        const containerTop = layerItemsContainer.getBoundingClientRect().top - layerList.getBoundingClientRect().top + layerList.scrollTop;
+        const top = containerTop + idx * rowH;
         const viewTop = layerList.scrollTop, viewBottom = viewTop + layerList.clientHeight;
         if (top < viewTop) layerList.scrollTop = top;
         else if (top + rowH > viewBottom) layerList.scrollTop = top + rowH - layerList.clientHeight;
@@ -1203,7 +1224,7 @@
         if (!mainSvg) { layerModel = []; layerItemsContainer.replaceChildren(); layerItemsContainer.style.height = '0px'; layerCountBadge.innerText = '0'; layersEmpty.classList.remove('hidden'); syncCanvasLayerRow(); return; }
         syncCanvasLayerRow();
 
-        layerModel = Array.from(mainSvg.querySelectorAll('path, polygon, polyline, rect, circle, ellipse'));
+        layerModel = Array.from(mainSvg.querySelectorAll('path, polygon, polyline, rect, circle, ellipse, line'));
         layerCountBadge.innerText = layerModel.length;
         layersEmpty.classList.toggle('hidden', layerModel.length > 0);
 
@@ -1258,7 +1279,7 @@
         let parsed = null;
         try {
             const doc = new DOMParser().parseFromString(`<svg xmlns="${SVGNS}">${raw}</svg>`, 'image/svg+xml');
-            if (!doc.querySelector('parsererror')) parsed = doc.querySelector('path, polygon, polyline, rect, circle, ellipse');
+            if (!doc.querySelector('parsererror')) parsed = doc.querySelector('path, polygon, polyline, rect, circle, ellipse, line');
         } catch (_) { parsed = null; }
         if (!parsed) { triggerAlert('Invalid Code', 'Could not parse the edited element. It must be a single valid SVG shape (path, rect, circle, ellipse, polygon, or polyline).'); return; }
 
@@ -1379,6 +1400,8 @@
         drawCanvasHandles();
         showCanvasPanel();
         syncCanvasLayerRow();
+        const layerList = document.getElementById('layer-list');   // reveal the pinned Canvas row
+        if (layerList) { layerList.scrollTop = 0; renderLayerWindow(); }
         showToast('Canvas selected — drag the squares to resize');
     }
     function clearCanvasSelection() {
@@ -1392,6 +1415,7 @@
     const CURSORS = { nw:'nwse-resize', se:'nwse-resize', ne:'nesw-resize', sw:'nesw-resize', n:'ns-resize', s:'ns-resize', e:'ew-resize', w:'ew-resize' };
     function drawCanvasHandles() {
         clearHandlesOverlay();
+        handlesOverlay.style.setProperty('--vk', 1 / zoomLevel);
         const vb = getCanvasVB(); if (!vb) return;
         const g = createNS('g'); handlesOverlay.appendChild(g);
 
@@ -1519,6 +1543,7 @@
 
     function drawMultiSelection() {
         clearHandlesOverlay();
+        handlesOverlay.style.setProperty('--vk', 1 / zoomLevel);
         if (selection.length < 2) return;
 
         // Per-element dashed outlines (so each selected shape keeps its real stroke visible)
@@ -1606,7 +1631,7 @@
         const sp1 = pt1.matrixTransform(ctm), sp2 = pt2.matrixTransform(ctm);
         svgRect.x = Math.min(sp1.x, sp2.x); svgRect.y = Math.min(sp1.y, sp2.y);
         svgRect.width = Math.abs(sp2.x - sp1.x); svgRect.height = Math.abs(sp2.y - sp1.y);
-        const hits = [...svg.querySelectorAll('path, rect, circle, ellipse, polygon, polyline')].filter(el => {
+        const hits = [...svg.querySelectorAll('path, rect, circle, ellipse, polygon, polyline, line')].filter(el => {
             if (el.style.display === 'none') return false;
             try { return svg.checkIntersection(el, svgRect); } catch (_) {
                 const r = el.getBoundingClientRect();
@@ -1779,6 +1804,9 @@
             const x = +el.getAttribute('x')||0, y = +el.getAttribute('y')||0, w = +el.getAttribute('width')||0, h = +el.getAttribute('height')||0;
             activeHandles.push({ x: x, y: y, type: 'r-tl' });
             activeHandles.push({ x: x + w, y: y + h, type: 'r-br' });
+        } else if (el.tagName === 'line') {
+            activeHandles.push({ x: +el.getAttribute('x1')||0, y: +el.getAttribute('y1')||0, type: 'l-p1' });
+            activeHandles.push({ x: +el.getAttribute('x2')||0, y: +el.getAttribute('y2')||0, type: 'l-p2' });
         }
     }
 
@@ -1791,6 +1819,7 @@
             case 'rect':    o = createNS('rect');    ['x','y','width','height','rx','ry'].forEach(a => { if (el.hasAttribute(a)) o.setAttribute(a, el.getAttribute(a)); }); break;
             case 'circle':  o = createNS('circle');  ['cx','cy','r'].forEach(a => o.setAttribute(a, el.getAttribute(a) || 0)); break;
             case 'ellipse': o = createNS('ellipse'); ['cx','cy','rx','ry'].forEach(a => o.setAttribute(a, el.getAttribute(a) || 0)); break;
+            case 'line':    o = createNS('line');    ['x1','y1','x2','y2'].forEach(a => o.setAttribute(a, el.getAttribute(a) || 0)); break;
             default: return null;
         }
         o.setAttribute('class', 'selection-outline');
@@ -1810,6 +1839,7 @@
 
     function drawHandles() {
         wireHandleOverlay();
+        handlesOverlay.style.setProperty('--vk', 1 / zoomLevel);   // 1/zoom → constant-size chrome
         // reset ref bookkeeping (clearHandlesOverlay also does, but we rebuild g fresh here)
         overlayGroup = null; outlineDom = null;
         anchorDoms = []; controlDoms = []; arcDoms = []; lineRecs = [];
@@ -2045,6 +2075,8 @@
                 el.setAttribute('width', Math.max(1, local.x - ax));
                 el.setAttribute('height', Math.max(1, local.y - ay)); break;
             }
+            case 'l-p1': el.setAttribute('x1', round2(local.x)); el.setAttribute('y1', round2(local.y)); break;
+            case 'l-p2': el.setAttribute('x2', round2(local.x)); el.setAttribute('y2', round2(local.y)); break;
         }
     }
 
@@ -2524,27 +2556,182 @@
             drawingPoints.push(pt);   // keep the tool active and chain the next arc from here
             renderDrawingPreview();
         } else if (currentMode === 'draw-rect') {
+            // First click drops the starting corner; second click (opposite corner) finishes.
+            if (drawingPoints.length === 0) { drawingPoints.push(snapped); renderDrawingPreview(); return; }
+            const p0 = drawingPoints[0];
+            const x = Math.min(p0.x, snapped.x), y = Math.min(p0.y, snapped.y);
+            const w = Math.abs(snapped.x - p0.x), h = Math.abs(snapped.y - p0.y);
+            if (w < 2 || h < 2) { showToast('Rectangle too small — move farther, then click'); return; }
             HistoryManager.record();
             const r = createNS('rect');
             r.id = 'rect-' + generateId().split('-')[1];
-            r.setAttribute('x', snapped.x - 40); r.setAttribute('y', snapped.y - 30);
-            r.setAttribute('width', 80); r.setAttribute('height', 60);
+            r.setAttribute('x', round2(x)); r.setAttribute('y', round2(y));
+            r.setAttribute('width', round2(w)); r.setAttribute('height', round2(h));
             r.setAttribute('fill', '#3b82f6'); r.setAttribute('stroke', '#ffffff'); r.setAttribute('stroke-width', '2');
-            mainSvg.appendChild(r); syncCanvasDataUI(); switchCurrentEditorMode('select'); selectElementById(r.id);
+            mainSvg.appendChild(r); drawingPoints = []; clearHandlesOverlay();
+            syncCanvasDataUI(); switchCurrentEditorMode('select'); selectElementById(r.id);
             showToast('Rectangle created');
         } else if (currentMode === 'draw-circle') {
+            // First click sets the center; second click sets the radius (cursor distance).
+            if (drawingPoints.length === 0) { drawingPoints.push(snapped); renderDrawingPreview(); return; }
+            const c0 = drawingPoints[0];
+            const rad = Math.hypot(snapped.x - c0.x, snapped.y - c0.y);
+            if (rad < 2) { showToast('Circle too small — move farther, then click'); return; }
             HistoryManager.record();
             const c = createNS('circle');
             c.id = 'circle-' + generateId().split('-')[1];
-            c.setAttribute('cx', snapped.x); c.setAttribute('cy', snapped.y); c.setAttribute('r', 40);
+            c.setAttribute('cx', round2(c0.x)); c.setAttribute('cy', round2(c0.y)); c.setAttribute('r', round2(rad));
             c.setAttribute('fill', '#ec4899'); c.setAttribute('stroke', '#ffffff'); c.setAttribute('stroke-width', '2');
-            mainSvg.appendChild(c); syncCanvasDataUI(); switchCurrentEditorMode('select'); selectElementById(c.id);
+            mainSvg.appendChild(c); drawingPoints = []; clearHandlesOverlay();
+            syncCanvasDataUI(); switchCurrentEditorMode('select'); selectElementById(c.id);
             showToast('Circle created');
+        } else if (currentMode === 'draw-ellipse') {
+            // First click sets the center; second click sets the radii (|dx|, |dy| to cursor).
+            if (drawingPoints.length === 0) { drawingPoints.push(snapped); renderDrawingPreview(); return; }
+            const c0 = drawingPoints[0];
+            const rx = Math.abs(snapped.x - c0.x), ry = Math.abs(snapped.y - c0.y);
+            if (rx < 2 || ry < 2) { showToast('Ellipse too small — move farther, then click'); return; }
+            HistoryManager.record();
+            const el = createNS('ellipse');
+            el.id = 'ellipse-' + generateId().split('-')[1];
+            el.setAttribute('cx', round2(c0.x)); el.setAttribute('cy', round2(c0.y));
+            el.setAttribute('rx', round2(rx)); el.setAttribute('ry', round2(ry));
+            el.setAttribute('fill', '#8b5cf6'); el.setAttribute('stroke', '#ffffff'); el.setAttribute('stroke-width', '2');
+            mainSvg.appendChild(el); drawingPoints = []; clearHandlesOverlay();
+            syncCanvasDataUI(); switchCurrentEditorMode('select'); selectElementById(el.id);
+            showToast('Ellipse created');
+        } else if (currentMode === 'draw-line') {
+            // First click sets the start; second sets the end. Snapping either endpoint onto an
+            // existing line joins them into a path; snapping onto an open path end extends it.
+            const snap = findSnapNode(e.clientX, e.clientY);
+            const pt = snap ? { x: snap.ux, y: snap.uy } : snapped;
+            if (drawingPoints.length === 0) { drawingPoints.push(pt); lineStartSnap = snap || null; renderDrawingPreview(); return; }
+            const a = drawingPoints[0];
+            if (Math.hypot(pt.x - a.x, pt.y - a.y) < 2) { showToast('Line too short — move farther, then click'); return; }
+            finishDrawingLine(a, pt, lineStartSnap, snap || null);
         }
+    }
+
+    // Commit a Line-tool segment. If an endpoint snapped onto an existing <line>, both become
+    // one <path>; if it snapped onto an open <path> end, that path is extended; otherwise a
+    // standalone <line> element is created.
+    function finishDrawingLine(a, b, snapA, snapB) {
+        const mainSvg = ensureSvg();
+        const ends = [{ pt: a, snap: snapA, free: b }, { pt: b, snap: snapB, free: a }];
+        let lineMerge = null, pathMerge = null;
+        for (const en of ends) {
+            const el = en.snap && en.snap.el;
+            if (!el) continue;
+            if (el.tagName === 'line') { lineMerge = en; break; }
+            if (el.tagName === 'path' && en.snap.openEnd && !pathMerge) pathMerge = en;
+        }
+        HistoryManager.record();
+        if (lineMerge) {
+            const L = lineMerge.snap.el;
+            const P = lineMerge.pt, Q = lineMerge.free;               // shared point, free new endpoint
+            const ns = elementSnapNodes(L);                           // L's two endpoints (user space)
+            const other = (Math.hypot(ns[0].ux - P.x, ns[0].uy - P.y) >= Math.hypot(ns[1].ux - P.x, ns[1].uy - P.y)) ? ns[0] : ns[1];
+            const p = createNS('path');
+            p.id = 'path-' + generateId().split('-')[1];
+            p.setAttribute('d', `M ${round2(other.ux)} ${round2(other.uy)} L ${round2(P.x)} ${round2(P.y)} L ${round2(Q.x)} ${round2(Q.y)}`);
+            ['stroke','stroke-width','stroke-dasharray','stroke-linecap','stroke-linejoin','opacity'].forEach(k => { if (L.hasAttribute(k)) p.setAttribute(k, L.getAttribute(k)); });
+            if (!p.getAttribute('stroke') || p.getAttribute('stroke') === 'none') p.setAttribute('stroke', '#10b981');
+            if (!p.getAttribute('stroke-width')) p.setAttribute('stroke-width', '2');
+            p.setAttribute('fill', 'none');
+            L.remove(); mainSvg.appendChild(p);
+            drawingPoints = []; lineStartSnap = null; clearHandlesOverlay();
+            syncCanvasDataUI(); switchCurrentEditorMode('select'); selectElementById(p.id);
+            showToast('Lines joined into a path');
+            return;
+        }
+        if (pathMerge) {
+            const P = pathMerge.snap.el, Q = pathMerge.free;
+            const cmds = toAbsolute(parsePath(P.getAttribute('d') || ''));
+            const ql = svgUserToLocal(P, Q.x, Q.y);
+            if (pathMerge.snap.openEnd === 'end') cmds.push({ type: 'L', args: [round2(ql.x), round2(ql.y)] });
+            else { const p0 = anchorOf(cmds[0]); cmds.splice(0, 1, { type: 'M', args: [round2(ql.x), round2(ql.y)] }, { type: 'L', args: [round2(p0.x), round2(p0.y)] }); }
+            P.setAttribute('d', serializePath(cmds));
+            drawingPoints = []; lineStartSnap = null; clearHandlesOverlay();
+            syncCanvasDataUI(); switchCurrentEditorMode('select'); selectElementById(P.id);
+            showToast('Line added to path');
+            return;
+        }
+        const ln = createNS('line');
+        ln.id = 'line-' + generateId().split('-')[1];
+        ln.setAttribute('x1', round2(a.x)); ln.setAttribute('y1', round2(a.y));
+        ln.setAttribute('x2', round2(b.x)); ln.setAttribute('y2', round2(b.y));
+        ln.setAttribute('fill', 'none'); ln.setAttribute('stroke', '#10b981');
+        ln.setAttribute('stroke-width', '2'); ln.setAttribute('stroke-linecap', 'round');
+        mainSvg.appendChild(ln); drawingPoints = []; lineStartSnap = null; clearHandlesOverlay();
+        syncCanvasDataUI(); switchCurrentEditorMode('select'); selectElementById(ln.id);
+        showToast('Line created');
+    }
+
+    // Green preview stroke for the drawing overlay, kept a constant width on screen at any zoom
+    // via --vk (= 1/zoom) so it matches the node dots rather than ballooning when zoomed in.
+    function previewStroke(el, dashed) {
+        el.setAttribute('fill', 'none');
+        el.setAttribute('stroke', '#10b981');
+        el.style.strokeWidth = 'calc(var(--vk, 1) * 2px)';
+        if (dashed) el.style.strokeDasharray = 'calc(var(--vk, 1) * 4px) calc(var(--vk, 1) * 4px)';
     }
 
     function renderDrawingPreview(cursor, snapNode) {
         clearHandlesOverlay();
+        handlesOverlay.style.setProperty('--vk', 1 / zoomLevel);
+        if (currentMode === 'draw-line') {
+            if (drawingPoints.length) {
+                const p0 = drawingPoints[0];
+                if (cursor) {
+                    const ln = createNS('line');
+                    ln.setAttribute('x1', p0.x); ln.setAttribute('y1', p0.y);
+                    ln.setAttribute('x2', cursor.x); ln.setAttribute('y2', cursor.y);
+                    previewStroke(ln, true);
+                    handlesOverlay.appendChild(ln);
+                }
+                const dot = createNS('circle');
+                dot.setAttribute('cx', p0.x); dot.setAttribute('cy', p0.y); dot.setAttribute('r', 5);
+                dot.setAttribute('class', 'drawing-indicator');
+                handlesOverlay.appendChild(dot);
+            }
+            if (snapNode) {
+                const sz = 12 / zoomLevel;
+                const sq = createNS('rect');
+                sq.setAttribute('x', snapNode.ux - sz/2); sq.setAttribute('y', snapNode.uy - sz/2);
+                sq.setAttribute('width', sz); sq.setAttribute('height', sz);
+                sq.setAttribute('class', 'snap-indicator');
+                handlesOverlay.appendChild(sq);
+            }
+            return;
+        }
+        if (currentMode === 'draw-rect' || currentMode === 'draw-circle' || currentMode === 'draw-ellipse') {
+            if (drawingPoints.length) {
+                const p0 = drawingPoints[0];
+                if (cursor) {
+                    let shape;
+                    if (currentMode === 'draw-rect') {
+                        shape = createNS('rect');
+                        shape.setAttribute('x', Math.min(p0.x, cursor.x)); shape.setAttribute('y', Math.min(p0.y, cursor.y));
+                        shape.setAttribute('width', Math.abs(cursor.x - p0.x)); shape.setAttribute('height', Math.abs(cursor.y - p0.y));
+                    } else if (currentMode === 'draw-circle') {
+                        shape = createNS('circle');
+                        shape.setAttribute('cx', p0.x); shape.setAttribute('cy', p0.y);
+                        shape.setAttribute('r', Math.hypot(cursor.x - p0.x, cursor.y - p0.y));
+                    } else {
+                        shape = createNS('ellipse');
+                        shape.setAttribute('cx', p0.x); shape.setAttribute('cy', p0.y);
+                        shape.setAttribute('rx', Math.abs(cursor.x - p0.x)); shape.setAttribute('ry', Math.abs(cursor.y - p0.y));
+                    }
+                    previewStroke(shape, true);
+                    handlesOverlay.appendChild(shape);
+                }
+                const dot = createNS('circle');   // anchor (corner / center) indicator
+                dot.setAttribute('cx', p0.x); dot.setAttribute('cy', p0.y); dot.setAttribute('r', 5);
+                dot.setAttribute('class', 'drawing-indicator');
+                handlesOverlay.appendChild(dot);
+            }
+            return;
+        }
         if (currentMode === 'draw-arc') {
             if (drawingPoints.length) {
                 // arcs already placed in this chain (solid)
@@ -2552,8 +2739,8 @@
                     let d = `M ${drawingPoints[0].x} ${drawingPoints[0].y}`;
                     for (let i = 1; i < drawingPoints.length; i++) d += ' ' + serializePath([arcCommandThrough(drawingPoints[i - 1], drawingPoints[i], null)]);
                     const committed = createNS('path');
-                    committed.setAttribute('d', d); committed.setAttribute('fill', 'none');
-                    committed.setAttribute('stroke', '#10b981'); committed.setAttribute('stroke-width', '2');
+                    committed.setAttribute('d', d);
+                    previewStroke(committed, false);
                     handlesOverlay.appendChild(committed);
                 }
                 // rubber-band arc from the last anchor to the cursor (dashed)
@@ -2561,8 +2748,7 @@
                 if (cursor && Math.hypot(cursor.x - last.x, cursor.y - last.y) >= 2) {
                     const rb = createNS('path');
                     rb.setAttribute('d', `M ${last.x} ${last.y} ${serializePath([arcCommandThrough(last, cursor, null)])}`);
-                    rb.setAttribute('fill', 'none'); rb.setAttribute('stroke', '#10b981');
-                    rb.setAttribute('stroke-width', '2'); rb.setAttribute('stroke-dasharray', '4,4');
+                    previewStroke(rb, true);
                     handlesOverlay.appendChild(rb);
                 }
                 drawingPoints.forEach(pt => {
@@ -2586,8 +2772,8 @@
             let d = `M ${drawingPoints[0].x} ${drawingPoints[0].y}`;
             for (let i = 1; i < drawingPoints.length; i++) d += ` L ${drawingPoints[i].x} ${drawingPoints[i].y}`;
             const preview = createNS('path');
-            preview.setAttribute('d', d); preview.setAttribute('fill', 'none');
-            preview.setAttribute('stroke', '#10b981'); preview.setAttribute('stroke-width', '2');
+            preview.setAttribute('d', d);
+            previewStroke(preview, false);
             handlesOverlay.appendChild(preview);
             if (cursor) {
                 const last = drawingPoints[drawingPoints.length - 1];
@@ -2739,6 +2925,20 @@
             renderDrawingPreview(cursor, snap);
             return;
         }
+        if (currentMode === 'draw-line') {
+            const snap = findSnapNode(e.clientX, e.clientY);
+            const u = clientToSvgUser(e.clientX, e.clientY);
+            const cursor = snap ? { x: snap.ux, y: snap.uy } : snapMaybe(u.x, u.y);
+            renderDrawingPreview(cursor, snap);
+            return;
+        }
+        if (currentMode === 'draw-rect' || currentMode === 'draw-circle' || currentMode === 'draw-ellipse') {
+            if (drawingPoints.length) {
+                const u = clientToSvgUser(e.clientX, e.clientY);
+                renderDrawingPreview(snapMaybe(u.x, u.y));
+            }
+            return;
+        }
         if (dragMode === 'canvas-resize') { doCanvasResize(e); return; }
 
         if (dragMode === 'group') {
@@ -2858,22 +3058,80 @@
     // =============================================================
     //  ZOOM / PAN
     // =============================================================
-    function adjustZoom(f) { zoomLevel = Math.max(0.2, Math.min(5.0, zoomLevel + f)); updateViewportScale(); }
+    // Upper zoom bound chosen so you can always magnify a small detail — and its nodes —
+    // until it's comfortably grabbable, regardless of the drawing's overall size. What matters
+    // is screen-pixels-per-user-unit (= zoom × the artboard's base px-per-unit), so the cap is
+    // set to reach ~250 px per user unit. Recomputed when a drawing loads.
+    const TARGET_PX_PER_UNIT = 250;
+    let maxZoom = 256;
+    function recomputeMaxZoom() {
+        const s = getSvg();
+        if (!s) { maxZoom = 256; return; }
+        const vb = (s.getAttribute('viewBox') || '').split(/[ ,]+/).map(Number);
+        const wPx = parseFloat(s.getAttribute('width')) || (vb.length === 4 ? vb[2] : 0);
+        const vbW = (vb.length === 4 && vb[2] > 0) ? vb[2] : wPx;
+        const basePPU = (vbW > 0 && wPx > 0) ? (wPx / vbW) : 1;   // screen px per user unit at zoom 1
+        maxZoom = Math.max(16, Math.min(500, TARGET_PX_PER_UNIT / basePPU));
+        if (zoomLevel > maxZoom) { zoomLevel = maxZoom; updateViewportScale(); }
+    }
+
+    // Multiplicative zoom: `factor` scales the current level, so a wheel notch or button
+    // click feels the same at 50% or 5000%. The ceiling adapts to the drawing size (see maxZoom).
+    function adjustZoom(factor) { zoomLevel = Math.max(0.05, Math.min(maxZoom, zoomLevel * factor)); updateViewportScale(); }
     function resetZoom() { zoomLevel = 1.0; panX = 0; panY = 0; updateViewportScale(); }
     function zoomToFit() {
         const s = getSvg(); if (!s) return;
         const rect = s.getBoundingClientRect();
         const vp = document.getElementById('viewport-area').getBoundingClientRect();
-        const zw = (vp.width - 60) / rect.width * zoomLevel;
-        const zh = (vp.height - 60) / rect.height * zoomLevel;
+        const margin = 30;
+        // Reserve the floating toolbar's strip on the left so the canvas doesn't slide under it.
+        const bar = document.getElementById('draw-toolbar');
+        const gap = 12;
+        const leftInset = (bar && !bar.classList.contains('hidden')) ? (gap + bar.offsetWidth + gap) : 0;
+        const leftBound = Math.max(leftInset, margin);   // keep a normal margin when no toolbar
+        const zw = (vp.width - leftBound - margin) / rect.width * zoomLevel;
+        const zh = (vp.height - margin * 2) / rect.height * zoomLevel;
         zoomLevel = Math.max(0.2, Math.min(3, Math.min(zw, zh)));
-        panX = 0; panY = 0; updateViewportScale();
+        // Centre the canvas in the region right of the toolbar rather than the whole viewport.
+        // Screen shift = (leftBound - margin)/2; panX is that shift in unscaled units (screen = zoom·panX).
+        panX = ((leftBound - margin) / 2) / zoomLevel;
+        panY = 0; updateViewportScale();
     }
     function updateViewportScale() {
         document.getElementById('zoom-text').innerText = `${Math.round(zoomLevel * 100)}%`;
         canvasWrapper.style.transform = `scale(${zoomLevel}) translate(${panX}px, ${panY}px)`;
         if (canvasSelected && dragMode !== 'canvas-resize') drawCanvasHandles();
         if (selectedPath && !dragMode) drawHandles();   // rescale node handles to stay constant on screen
+        positionDrawToolbar();
+    }
+
+    // Pin the floating Draw Tools toolbar just outside the artboard's left edge, so it
+    // tracks the canvas as it zooms/pans rather than hugging the layers panel. Clamped
+    // to the viewport's left edge so it stays visible when the canvas overflows.
+    function positionDrawToolbar() {
+        const bar = document.getElementById('draw-toolbar');
+        if (!bar) return;
+        const s = getSvg();
+        // No artboard yet → keep the toolbar hidden (nothing to draw on).
+        if (!s) { bar.classList.add('hidden'); bar.classList.remove('flex'); return; }
+        bar.classList.remove('hidden'); bar.classList.add('flex');
+        const gap = 12;
+        const vp = document.getElementById('viewport-area').getBoundingClientRect();
+        const cr = s.getBoundingClientRect();
+
+        // Horizontal: pin just outside the artboard's left edge, clamped on-screen.
+        const left = Math.max(gap, cr.left - vp.left - bar.offsetWidth - gap);
+        bar.style.left = `${left}px`;
+
+        // Vertical: bind to the artboard's top edge, but keep it inside the
+        // canvas span (never above its top, never below its bottom) and clamp to
+        // the viewport so it stays visible when the top scrolls out of view.
+        const barH = bar.offsetHeight;
+        const topRel = cr.top - vp.top;
+        const bottomRel = cr.bottom - vp.top;
+        const maxTop = Math.min(bottomRel - barH - gap, vp.height - barH - gap);
+        const top = Math.max(gap, Math.min(topRel, maxTop));
+        bar.style.top = `${top}px`;
     }
 
     // =============================================================
@@ -2884,7 +3142,7 @@
         svgSandbox.addEventListener('mousedown', (e) => {
             if (isPanTrigger(e)) return;                    // let the viewport pan instead
             if (currentMode !== 'select' && currentMode !== 'node') return;
-            const el = e.target.closest('path, polygon, polyline, rect, circle, ellipse');
+            const el = e.target.closest('path, polygon, polyline, rect, circle, ellipse, line');
             if (!el || !svgSandbox.contains(el)) return;
             e.stopPropagation();
             didShapeInteract = true;
@@ -2923,10 +3181,10 @@
 
         // Clicks: draw-tool creation + empty artboard selects the CANVAS
         svgSandbox.addEventListener('click', (e) => {
-            if (currentMode === 'draw-path' || currentMode === 'draw-arc' || currentMode === 'draw-rect' || currentMode === 'draw-circle') { handleCanvasClick(e); return; }
+            if (currentMode.startsWith('draw-')) { handleCanvasClick(e); return; }
             if (didMarquee) { didMarquee = false; return; }
             didShapeInteract = false;
-            const el = e.target.closest('path, polygon, polyline, rect, circle, ellipse');
+            const el = e.target.closest('path, polygon, polyline, rect, circle, ellipse, line');
             if (el) return;                 // shape selection handled on mousedown
             e.stopPropagation();
             selectCanvas();                 // clicked empty artboard → select the canvas
@@ -2956,7 +3214,7 @@
         viewportArea.addEventListener('contextmenu', (e) => {
             e.preventDefault();
             if (e.ctrlKey || e.metaKey) return;            // Ctrl/Cmd is the pan modifier, not a menu trigger
-            const el = e.target.closest('path, polygon, polyline, rect, circle, ellipse');
+            const el = e.target.closest('path, polygon, polyline, rect, circle, ellipse, line');
             if (el && svgSandbox.contains(el)) selectElementById(el.id);
             if (selectedPath) {
                 contextMenu.style.left = `${e.clientX}px`;
@@ -2979,9 +3237,12 @@
 
         // Wheel zoom / pan
         viewportArea.addEventListener('wheel', (e) => {
+            // The Saved Images panel is an overlay inside the viewport — let it scroll natively
+            // instead of hijacking the wheel to pan/zoom the canvas.
+            if (e.target.closest('#saved-panel')) return;
             e.preventDefault();
             if (e.altKey && (selectedPath || selection.length)) { scaleSelection(Math.exp(-e.deltaY * 0.0015)); return; }
-            if (e.ctrlKey) adjustZoom(-e.deltaY * 0.005);
+            if (e.ctrlKey) adjustZoom(Math.exp(-e.deltaY * 0.0015));
             else { panX -= e.deltaX / zoomLevel; panY -= e.deltaY / zoomLevel; updateViewportScale(); }
         }, { passive: false });
 
@@ -3018,7 +3279,11 @@
                 if (!document.getElementById('changelog-modal').classList.contains('hidden')) { closeChangelog(); return; }
                 if (!document.getElementById('cheatsheet-modal').classList.contains('hidden')) { closeCheatSheet(); return; }
                 if (!document.getElementById('export-modal').classList.contains('hidden')) { closeExportModal(); return; }
-                if (currentMode === 'draw-path') finishDrawingPath(); else if (currentMode === 'draw-arc') finishDrawingArc(false); else { clearSelection(); clearCanvasSelection(); switchCurrentEditorMode('select'); } return;
+                if (currentMode === 'draw-path') finishDrawingPath();
+                else if (currentMode === 'draw-arc') finishDrawingArc(false);
+                else if ((currentMode === 'draw-rect' || currentMode === 'draw-circle' || currentMode === 'draw-ellipse' || currentMode === 'draw-line') && drawingPoints.length) { drawingPoints = []; lineStartSnap = null; clearHandlesOverlay(); showToast('Drawing cancelled'); }
+                else { clearSelection(); clearCanvasSelection(); switchCurrentEditorMode('select'); }
+                return;
             }
             if (e.key === 'Enter' && currentMode === 'draw-path') { e.preventDefault(); finishDrawingPath(); return; }
             if (e.key === 'Enter' && currentMode === 'draw-arc') { e.preventDefault(); finishDrawingArc(false); return; }
@@ -3055,6 +3320,14 @@
             btnRestoreLeft.classList.add('hidden'); showToast('Panel shown');
         });
 
+        // Keep the floating Draw Tools toolbar pinned to the canvas edge as the
+        // viewport resizes (window resize, sidebar collapse animation) or the
+        // artboard size changes (new/loaded image).
+        const ro = new ResizeObserver(() => { positionDrawToolbar(); recomputeMaxZoom(); });
+        ro.observe(document.getElementById('viewport-area'));
+        ro.observe(svgSandbox);
+        window.addEventListener('resize', () => { positionDrawToolbar(); recomputeMaxZoom(); });
+
         // Ctrl/Cmd + drag (or middle-mouse drag) to pan the viewport — mirrors Ctrl + wheel for zoom
         viewportArea.addEventListener('mousedown', (e) => {
             if (isPanTrigger(e)) { e.preventDefault(); dragMode = 'pan'; dragStartX = e.clientX - panX * zoomLevel; dragStartY = e.clientY - panY * zoomLevel; viewportArea.style.cursor = 'grabbing'; return; }
@@ -3073,8 +3346,8 @@
         });
 
         // Zoom controls
-        document.getElementById('btn-zoom-in').addEventListener('click', () => adjustZoom(0.15));
-        document.getElementById('btn-zoom-out').addEventListener('click', () => adjustZoom(-0.15));
+        document.getElementById('btn-zoom-in').addEventListener('click', () => adjustZoom(1.2));
+        document.getElementById('btn-zoom-out').addEventListener('click', () => adjustZoom(1 / 1.2));
         document.getElementById('btn-zoom-fit').addEventListener('click', zoomToFit);
 
         // Tabs
@@ -3090,7 +3363,7 @@
             e.target.checked ? v.classList.add('grid-bg') : v.classList.remove('grid-bg');
         });
         document.getElementById('outline-toggle').addEventListener('change', (e) => {
-            svgSandbox.querySelectorAll('path, polygon, polyline, rect, circle, ellipse').forEach(t => {
+            svgSandbox.querySelectorAll('path, polygon, polyline, rect, circle, ellipse, line').forEach(t => {
                 if (e.target.checked) { t.style.outline = ''; t.dataset._of = t.getAttribute('fill') || ''; t.style.stroke = '#10b981'; t.style.strokeWidth = '1px'; t.style.fillOpacity = '0.25'; }
                 else { t.style.stroke = ''; t.style.strokeWidth = ''; t.style.fillOpacity = ''; }
             });
@@ -3099,17 +3372,11 @@
         // Tools
         toolSelect.addEventListener('click', () => switchCurrentEditorMode('select'));
         toolNodes.addEventListener('click', () => switchCurrentEditorMode('node'));
-        btnDrawMenu.addEventListener('click', (e) => {
-            e.stopPropagation();
-            const r = btnDrawMenu.getBoundingClientRect();
-            drawDropdown.style.left = `${r.left}px`;
-            drawDropdown.style.top = `${r.bottom + 4}px`;
-            drawDropdown.classList.toggle('hidden');
+
+        // Floating draw toolbar (Path / Line / Arc / Rectangle / Circle / Ellipse)
+        document.querySelectorAll('.draw-tool-btn').forEach(btn => {
+            btn.addEventListener('click', () => switchCurrentEditorMode(btn.dataset.draw));
         });
-        drawDropdown.querySelectorAll('[data-draw]').forEach(item => {
-            item.addEventListener('click', (e) => { e.stopPropagation(); drawDropdown.classList.add('hidden'); switchCurrentEditorMode(item.dataset.draw); });
-        });
-        document.addEventListener('click', () => drawDropdown.classList.add('hidden'));
 
         // "Dismiss" on the tool-hint ribbon → hide now and never show again (persisted)
         document.getElementById('mode-notice-dismiss').addEventListener('click', (e) => {
@@ -3203,10 +3470,11 @@
         const noticeText = document.getElementById('mode-notice-text');
         const base = 'px-3 h-8 rounded-lg text-xs font-medium flex items-center gap-1.5 transition shrink-0 text-zinc-400 hover:text-zinc-200 hover:bg-zinc-800/50';
         const active = 'px-3 h-8 rounded-lg text-xs font-medium flex items-center gap-1.5 transition shrink-0 bg-emerald-500 text-zinc-950';
-        [toolSelect, toolNodes, btnDrawMenu].forEach(b => b.className = base);
-        // Reset the Draw menu back to its neutral label; draw modes re-label it below.
-        document.getElementById('tool-draw-icon').className = 'fa-solid fa-pen-nib';
-        document.getElementById('tool-draw-label').innerText = 'Draw';
+        [toolSelect, toolNodes].forEach(b => b.className = base);
+        // Floating draw toolbar: highlight the button matching the active mode.
+        const drawBtnBase = 'draw-tool-btn w-9 h-9 rounded-lg flex items-center justify-center transition text-sm text-zinc-400 hover:text-zinc-100 hover:bg-zinc-800/70';
+        const drawBtnActive = 'draw-tool-btn w-9 h-9 rounded-lg flex items-center justify-center transition text-sm bg-emerald-500 text-zinc-950 shadow-sm shadow-emerald-500/20';
+        document.querySelectorAll('.draw-tool-btn').forEach(b => b.className = (b.dataset.draw === mode) ? drawBtnActive : drawBtnBase);
         noticeBar.classList.add('hidden');
         drawingPoints = []; penAttach = null;
         clearSegmentSelection();
@@ -3228,12 +3496,12 @@
         } else {
             clearCanvasSelection();
             clearHandlesOverlay();
-            btnDrawMenu.className = active;
-            setDrawMenuTool(mode);
-            if (mode === 'draw-path')   { penSnapNodes = collectSnapNodes(); noticeText.innerText = 'Line Tool: click to place points · click an existing node (square) to connect · click the first point or another end to close · Esc/Enter to finish'; }
-            if (mode === 'draw-arc')    { penSnapNodes = collectSnapNodes(); noticeText.innerText = 'Arc Tool: click points to chain arcs · snap to existing nodes to connect · click the first point or another end to close · Esc/Enter to finish'; }
-            if (mode === 'draw-rect')   { noticeText.innerText = 'Rectangle: click on the canvas to drop a rectangle.'; }
-            if (mode === 'draw-circle') { noticeText.innerText = 'Circle: click on the canvas to drop a circle.'; }
+            if (mode === 'draw-path')    { penSnapNodes = collectSnapNodes(); noticeText.innerText = 'Path Tool: click to place points · click an existing node (square) to connect · click the first point or another end to close · Esc/Enter to finish'; }
+            if (mode === 'draw-line')    { penSnapNodes = collectSnapNodes(); noticeText.innerText = 'Line: click the start, move, then click the end · snap onto another line to join them into a path · Esc to cancel'; }
+            if (mode === 'draw-arc')     { penSnapNodes = collectSnapNodes(); noticeText.innerText = 'Arc Tool: click points to chain arcs · snap to existing nodes to connect · click the first point or another end to close · Esc/Enter to finish'; }
+            if (mode === 'draw-rect')    { noticeText.innerText = 'Rectangle: click to set a corner, move the mouse, then click again to finish · Esc to cancel'; }
+            if (mode === 'draw-circle')  { noticeText.innerText = 'Circle: click to set the center, move the mouse, then click again to set the radius · Esc to cancel'; }
+            if (mode === 'draw-ellipse') { noticeText.innerText = 'Ellipse: click to set the center, move the mouse, then click again to set the size · Esc to cancel'; }
             showModeNotice();
         }
         showToast(`Tool: ${mode.replace('-', ' ').toUpperCase()}`);
@@ -3255,7 +3523,7 @@
         clearHandlesOverlay();
 
         const clone = mainSvg.cloneNode(true);
-        clone.querySelectorAll('path, polygon, polyline, rect, circle, ellipse').forEach(el => {
+        clone.querySelectorAll('path, polygon, polyline, rect, circle, ellipse, line').forEach(el => {
             el.removeAttribute('class');
             el.removeAttribute('style');
         });
@@ -3410,7 +3678,7 @@
         });
         document.getElementById('btn-new-image-top').addEventListener('click', () => {
             const svg = getSvg();
-            const hasContent = svg && svg.querySelector('path, rect, circle, ellipse, polygon, polyline');
+            const hasContent = svg && svg.querySelector('path, rect, circle, ellipse, polygon, polyline, line');
             if (hasContent && !window.confirm('Start a new blank image? This clears the current canvas.')) return;
             newBlankImage();
         });

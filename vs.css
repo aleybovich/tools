@@ -30,13 +30,48 @@
             background-size: 20px 20px;
         }
 
+        /* Synthetic tooltip for the floating draw-tool icons: a label that floats to the
+           LEFT of the icon on hover (driven by the button's data-tip attribute). */
+        .draw-tool-btn { position: relative; }
+        .draw-tool-btn::after {
+            content: attr(data-tip);
+            position: absolute;
+            right: calc(100% + 8px);
+            top: 50%;
+            transform: translateY(-50%);
+            padding: 3px 8px;
+            background: #18181b;
+            color: #e4e4e7;
+            border: 1px solid #27272a;
+            border-radius: 6px;
+            font-size: 11px;
+            font-weight: 600;
+            line-height: 1.2;
+            white-space: nowrap;
+            pointer-events: none;
+            opacity: 0;
+            transition: opacity 0.12s ease;
+            box-shadow: 0 6px 16px rgba(0, 0, 0, 0.35);
+            z-index: 50;
+        }
+        .draw-tool-btn:hover::after { opacity: 1; }
+        html.theme-light .draw-tool-btn::after {
+            background: #ffffff;
+            color: #18181b;
+            border-color: #e4e4e7;
+            box-shadow: 0 6px 16px rgba(0, 0, 0, 0.12);
+        }
+
+        /* Overlay chrome (outlines, frames, indicators) lives inside the CSS-scaled canvas,
+           so `non-scaling-stroke` — which only cancels SVG-internal transforms — can't keep it
+           thin. Instead every stroke/size is expressed via --vk (= 1/zoom, set in JS) so it
+           stays a constant few px on screen at any zoom, just like the node dots. */
         /* Dashed marching-ants outline that hugs the selected shape, drawn on top */
         .selection-outline {
             fill: none;
             stroke: #10b981;
-            stroke-width: 2px;
-            stroke-dasharray: 6 4;
-            vector-effect: non-scaling-stroke;
+            stroke-width: calc(var(--vk, 1) * 2px);
+            stroke-dasharray: calc(var(--vk, 1) * 6px) calc(var(--vk, 1) * 4px);
             pointer-events: none;
             animation: stroke-dash 20s linear infinite;
         }
@@ -61,7 +96,7 @@
         .node-handle.selected-node {
             fill: #06b6d4 !important; /* Visual indicator for selected node handle */
             stroke: #ffffff !important;
-            stroke-width: 3px !important;
+            /* stroke-width is set inline (3 × 1/zoom) so it stays constant; do NOT pin it here. */
             filter: drop-shadow(0px 2px 4px rgba(0,0,0,0.5)); /* only one node → cheap */
         }
         /* While a node is being dragged, show the crosshair over the canvas + handles */
@@ -75,20 +110,20 @@
         .drawing-indicator {
             fill: #10b981;
             stroke: #ffffff;
-            stroke-width: 2px;
+            stroke-width: calc(var(--vk, 1) * 2px);
+            r: calc(var(--vk, 1) * 5px);
         }
         .drawing-preview-line {
             stroke: #10b981;
-            stroke-width: 2px;
-            stroke-dasharray: 4, 4;
+            stroke-width: calc(var(--vk, 1) * 2px);
+            stroke-dasharray: calc(var(--vk, 1) * 4px) calc(var(--vk, 1) * 4px);
             pointer-events: none;
         }
         /* Pen-tool snap target square over an existing node */
         .snap-indicator {
             fill: rgba(16,185,129,0.25);
             stroke: #10b981;
-            stroke-width: 2px;
-            vector-effect: non-scaling-stroke;
+            stroke-width: calc(var(--vk, 1) * 2px);
             pointer-events: none;
         }
         /* Bezier control point handles (secondary) */
@@ -113,8 +148,8 @@
         .arc-handle:hover { fill: #fbbf24; }
         .control-line {
             stroke: #38bdf8;
-            stroke-width: 1px;
-            stroke-dasharray: 3, 3;
+            stroke-width: calc(var(--vk, 1) * 1px);
+            stroke-dasharray: calc(var(--vk, 1) * 3px) calc(var(--vk, 1) * 3px);
             opacity: 0.7;
             pointer-events: none;
         }
@@ -122,8 +157,7 @@
         .segment-selected {
             fill: none;
             stroke: #a78bfa;
-            stroke-width: 4px;
-            vector-effect: non-scaling-stroke;
+            stroke-width: calc(var(--vk, 1) * 4px);
             opacity: 0.9;
             pointer-events: none;
         }
@@ -131,27 +165,25 @@
         .canvas-frame {
             fill: none;
             stroke: #10b981;
-            stroke-width: 1.5px;
-            stroke-dasharray: 8 5;
+            stroke-width: calc(var(--vk, 1) * 1.5px);
+            stroke-dasharray: calc(var(--vk, 1) * 8px) calc(var(--vk, 1) * 5px);
             opacity: 0.85;
             pointer-events: none;
-            vector-effect: non-scaling-stroke;
         }
         .canvas-handle {
             fill: #10b981;
             stroke: #04231b;
-            stroke-width: 1.5px;
+            stroke-width: calc(var(--vk, 1) * 1.5px);
             pointer-events: auto !important;
         }
         .canvas-handle:hover { fill: #34d399; }
         .multi-frame {
             fill: none;
             stroke: #22d3ee;
-            stroke-width: 1.5px;
-            stroke-dasharray: 6 4;
+            stroke-width: calc(var(--vk, 1) * 1.5px);
+            stroke-dasharray: calc(var(--vk, 1) * 6px) calc(var(--vk, 1) * 4px);
             opacity: 0.9;
             pointer-events: none;
-            vector-effect: non-scaling-stroke;
         }
         /* Cheat sheet section header */
         .cheat-h {

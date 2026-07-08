@@ -1,5 +1,46 @@
 # Changelog
 
+## v2.1.0
+
+### New drawing toolbar and tools
+
+- **Floating draw toolbar.** The drawing tools now live in a compact vertical
+  toolbar that floats next to the left edge of your canvas, so they're always a
+  short mouse move away. 
+- **Hand-drawn tool icons.** Each drawing tool now shows an icon of the actual
+  shape it draws — a real ellipse, circle, rectangle, arc, line and path — and
+  a label floats in when you hover over it.
+- **New Line tool.** Draw a straight segment with two clicks. Snap its end onto
+  another line and the two automatically join into a single editable path.
+- **New Ellipse tool.** Click to set the centre, move the mouse to size it, then
+  click again — just like the Circle tool.
+- **Rectangle and Circle now draw the same way as everything else.** Click once
+  to start, move to size the shape with a live preview, then click again to
+  place it — no more dropping a fixed-size shape you have to resize afterwards.
+  Press Esc to cancel mid-draw.
+- **Preset shapes tidied up.** The ready-made shapes in the Vector Creator
+  Toolbox are now a compact row of icons.
+
+### Zoom & navigation
+
+- **Zoom in as far as you need.** The old 500% limit is gone — you can now
+  magnify a drawing enough to see and edit even the tiniest details and their
+  nodes. The maximum adapts to the drawing so small artwork zooms further.
+- **Smoother zooming.** Each scroll or +/− click now changes zoom by a
+  consistent amount whether you're at 50% or 5000%.
+- **Selecting a layer scrolls it into view.** Picking a shape on the canvas
+  now brings its row into view in the Layers list; selecting the canvas
+  scrolls back up to the pinned Canvas row.
+
+### Fixes
+
+- **Selection highlights stay crisp when zoomed in.** The green selection
+  outline, the selected-node marker, and the other on-canvas guides no longer
+  balloon into thick blobs at high zoom — they stay a constant size like the
+  node dots.
+- **Scroll the Saved Images panel.** You can now scroll the saved-images list
+  with the mouse wheel or touchpad, not just by dragging the scrollbar.
+
 ## v2.0.3
 
 ### Bug fixes and new features:

@@ -59,7 +59,7 @@
             </div>
             <div class="mt-5 flex justify-end">
                 <button onclick="closeAlert()" class="px-4 py-2 bg-zinc-800 hover:bg-zinc-700 text-zinc-200 text-xs font-semibold rounded-lg transition">
-                    Acknowledge
+                    OK
                 </button>
             </div>
         </div>
@@ -234,15 +234,18 @@
 
                 <!-- Draw new shapes -->
                 <section>
-                    <h4 class="cheat-h"><i class="fa-solid fa-pen-nib"></i> Draw new shapes <span class="text-zinc-600 normal-case font-medium tracking-normal">(Draw ▾ menu)</span></h4>
+                    <h4 class="cheat-h"><i class="fa-solid fa-pen-nib"></i> Draw new shapes <span class="text-zinc-600 normal-case font-medium tracking-normal">(toolbar by the canvas)</span></h4>
                     <div class="cheat-table-wrap"><table class="cheat-table">
                         <thead><tr><th>Action</th><th>Mouse / Keyboard</th><th>Touchpad</th></tr></thead>
                         <tbody>
-                            <tr><td>Line / path — place points</td><td>Click each point; <kbd class="cheat-kbd">Esc</kbd> / <kbd class="cheat-kbd">Enter</kbd> to finish</td><td>Tap</td></tr>
+                            <tr><td>Path — place points</td><td>Click each point; <kbd class="cheat-kbd">Esc</kbd> / <kbd class="cheat-kbd">Enter</kbd> to finish</td><td>Tap</td></tr>
                             <tr><td>Close a path into a filled shape</td><td>Click back on the first point</td><td>Tap</td></tr>
                             <tr><td>Snap / connect to an existing point</td><td>Click the square that appears over a node</td><td>Tap</td></tr>
+                            <tr><td>Line — two clicks</td><td>Click start, then end; snap onto another line to join into a path</td><td>Tap</td></tr>
                             <tr><td>Arc — two clicks</td><td>Click start, then end</td><td>Tap</td></tr>
-                            <tr><td>Rectangle / Circle</td><td>Click on the canvas</td><td>Tap</td></tr>
+                            <tr><td>Rectangle — two clicks</td><td>Click a corner, then the opposite corner</td><td>Tap</td></tr>
+                            <tr><td>Circle — two clicks</td><td>Click the center, then click to set the radius</td><td>Tap</td></tr>
+                            <tr><td>Ellipse — two clicks</td><td>Click the center, then click to set the size</td><td>Tap</td></tr>
                         </tbody>
                     </table></div>
                 </section>
@@ -264,14 +267,6 @@
                 </section>
             </div>
         </div>
-    </div>
-
-    <!-- Draw Tools dropdown menu -->
-    <div id="tool-draw-dropdown" class="hidden fixed bg-zinc-900 border border-zinc-800 rounded-lg shadow-2xl py-1 z-50 w-40 text-xs font-sans select-none">
-        <button data-draw="draw-path" class="w-full text-left px-3 py-2 hover:bg-zinc-800 text-zinc-300 flex items-center gap-2.5"><i class="fa-solid fa-pen-nib w-4 text-center text-zinc-400"></i> Line</button>
-        <button data-draw="draw-arc" class="w-full text-left px-3 py-2 hover:bg-zinc-800 text-zinc-300 flex items-center gap-2.5"><i class="fa-solid fa-bezier-curve w-4 text-center text-zinc-400"></i> Arc</button>
-        <button data-draw="draw-rect" class="w-full text-left px-3 py-2 hover:bg-zinc-800 text-zinc-300 flex items-center gap-2.5"><i class="fa-regular fa-square w-4 text-center text-zinc-400"></i> Rectangle</button>
-        <button data-draw="draw-circle" class="w-full text-left px-3 py-2 hover:bg-zinc-800 text-zinc-300 flex items-center gap-2.5"><i class="fa-regular fa-circle w-4 text-center text-zinc-400"></i> Circle</button>
     </div>
 
     <!-- Custom Context Menu -->
@@ -348,7 +343,7 @@
         
         <!-- Left Panel: Layers / Preset Shapes Generator -->
         <section id="left-sidebar" class="w-72 border-r border-zinc-800 bg-zinc-900 flex flex-col shrink-0 transition-all duration-300 ease-in-out overflow-hidden">
-            <!-- Shape Spawners -->
+            <!-- Shape Spawners (icon-only) -->
             <div class="p-3 border-b border-zinc-800">
                 <div class="flex items-center justify-between mb-2">
                     <span class="text-[10px] font-bold text-zinc-400 uppercase tracking-wider">Vector Creator Toolbox</span>
@@ -356,24 +351,24 @@
                         <i class="fa-solid fa-angles-left text-xs"></i>
                     </button>
                 </div>
-                <div class="grid grid-cols-2 gap-1.5">
-                    <button onclick="spawnPreset('star')" class="py-1.5 px-2 bg-zinc-800 hover:bg-zinc-700 text-zinc-300 rounded text-left flex items-center gap-1.5 transition text-[11px] font-medium border border-zinc-700/30">
-                        <i class="fa-solid fa-star text-amber-400"></i> Spawn Star
+                <div class="grid grid-cols-6 gap-1.5">
+                    <button onclick="spawnPreset('star')" class="h-9 rounded-md flex items-center justify-center transition text-sm bg-zinc-800/60 hover:bg-zinc-800" title="Star">
+                        <i class="fa-solid fa-star text-amber-400"></i>
                     </button>
-                    <button onclick="spawnPreset('heart')" class="py-1.5 px-2 bg-zinc-800 hover:bg-zinc-700 text-zinc-300 rounded text-left flex items-center gap-1.5 transition text-[11px] font-medium border border-zinc-700/30">
-                        <i class="fa-solid fa-heart text-rose-500"></i> Spawn Heart
+                    <button onclick="spawnPreset('heart')" class="h-9 rounded-md flex items-center justify-center transition text-sm bg-zinc-800/60 hover:bg-zinc-800" title="Heart">
+                        <i class="fa-solid fa-heart text-rose-500"></i>
                     </button>
-                    <button onclick="spawnPreset('cloud')" class="py-1.5 px-2 bg-zinc-800 hover:bg-zinc-700 text-zinc-300 rounded text-left flex items-center gap-1.5 transition text-[11px] font-medium border border-zinc-700/30">
-                        <i class="fa-solid fa-cloud text-sky-400"></i> Spawn Cloud
+                    <button onclick="spawnPreset('cloud')" class="h-9 rounded-md flex items-center justify-center transition text-sm bg-zinc-800/60 hover:bg-zinc-800" title="Cloud">
+                        <i class="fa-solid fa-cloud text-sky-400"></i>
                     </button>
-                    <button onclick="spawnPreset('gear')" class="py-1.5 px-2 bg-zinc-800 hover:bg-zinc-700 text-zinc-300 rounded text-left flex items-center gap-1.5 transition text-[11px] font-medium border border-zinc-700/30">
-                        <i class="fa-solid fa-gear text-zinc-400"></i> Spawn Cog
+                    <button onclick="spawnPreset('gear')" class="h-9 rounded-md flex items-center justify-center transition text-sm bg-zinc-800/60 hover:bg-zinc-800" title="Cog">
+                        <i class="fa-solid fa-gear text-zinc-400"></i>
                     </button>
-                    <button onclick="spawnPreset('speech')" class="py-1.5 px-2 bg-zinc-800 hover:bg-zinc-700 text-zinc-300 rounded text-left flex items-center gap-1.5 transition text-[11px] font-medium border border-zinc-700/30">
-                        <i class="fa-solid fa-comment-dots text-emerald-400"></i> Spawn Speech
+                    <button onclick="spawnPreset('speech')" class="h-9 rounded-md flex items-center justify-center transition text-sm bg-zinc-800/60 hover:bg-zinc-800" title="Speech">
+                        <i class="fa-solid fa-comment-dots text-emerald-400"></i>
                     </button>
-                    <button onclick="spawnPreset('shield')" class="py-1.5 px-2 bg-zinc-800 hover:bg-zinc-700 text-zinc-300 rounded text-left flex items-center gap-1.5 transition text-[11px] font-medium border border-zinc-700/30">
-                        <i class="fa-solid fa-shield-halved text-indigo-400"></i> Spawn Shield
+                    <button onclick="spawnPreset('shield')" class="h-9 rounded-md flex items-center justify-center transition text-sm bg-zinc-800/60 hover:bg-zinc-800" title="Shield">
+                        <i class="fa-solid fa-shield-halved text-indigo-400"></i>
                     </button>
                 </div>
             </div>
@@ -425,14 +420,6 @@
                         <i class="fa-solid fa-circle-nodes"></i> Node Sculptor
                     </button>
                     <div class="w-[1px] h-5 bg-zinc-800 mx-1 shrink-0"></div>
-                    
-                    <!-- Draw Tools dropdown (Line / Arc / Rectangle / Circle) -->
-                    <button id="tool-draw-menu" class="px-3 h-8 rounded-lg text-xs font-medium flex items-center gap-1.5 transition shrink-0 text-zinc-400 hover:text-zinc-200 hover:bg-zinc-800/50" title="Add a shape: Line, Arc, Rectangle, or Circle">
-                        <i id="tool-draw-icon" class="fa-solid fa-pen-nib"></i> <span id="tool-draw-label">Draw</span>
-                        <i class="fa-solid fa-chevron-down text-[9px] opacity-60 ml-0.5"></i>
-                    </button>
-
-                    <div class="w-[1px] h-5 bg-zinc-800 mx-1 shrink-0"></div>
                     <button id="action-undo" disabled class="w-8 h-8 rounded-lg text-xs flex items-center justify-center transition shrink-0 text-zinc-500 hover:text-zinc-200 hover:bg-zinc-800/50 disabled:opacity-30 disabled:pointer-events-none" title="Undo (Ctrl+Z)">
                         <i class="fa-solid fa-reply"></i>
                     </button>
@@ -458,11 +445,21 @@
 
             <!-- Canvas Viewport Frame -->
             <div id="viewport-area" class="flex-1 relative overflow-hidden grid-bg flex items-center justify-center select-none">
-                
+
+                <!-- Floating vertical Draw Tools toolbar (anchored to left of the canvas) -->
+                <div id="draw-toolbar" class="hidden absolute left-3 top-3 z-20 flex-col items-stretch gap-1 p-1 bg-zinc-900/95 border border-zinc-800/80 backdrop-blur rounded-xl shadow-2xl select-none">
+                    <button data-draw="draw-path" class="draw-tool-btn w-9 h-9 rounded-lg flex items-center justify-center transition text-sm text-zinc-400 hover:text-zinc-100 hover:bg-zinc-800/70" data-tip="Path" aria-label="Path"></button>
+                    <button data-draw="draw-line" class="draw-tool-btn w-9 h-9 rounded-lg flex items-center justify-center transition text-sm text-zinc-400 hover:text-zinc-100 hover:bg-zinc-800/70" data-tip="Line" aria-label="Line"></button>
+                    <button data-draw="draw-arc" class="draw-tool-btn w-9 h-9 rounded-lg flex items-center justify-center transition text-sm text-zinc-400 hover:text-zinc-100 hover:bg-zinc-800/70" data-tip="Arc" aria-label="Arc"></button>
+                    <button data-draw="draw-rect" class="draw-tool-btn w-9 h-9 rounded-lg flex items-center justify-center transition text-sm text-zinc-400 hover:text-zinc-100 hover:bg-zinc-800/70" data-tip="Rectangle" aria-label="Rectangle"></button>
+                    <button data-draw="draw-circle" class="draw-tool-btn w-9 h-9 rounded-lg flex items-center justify-center transition text-sm text-zinc-400 hover:text-zinc-100 hover:bg-zinc-800/70" data-tip="Circle" aria-label="Circle"></button>
+                    <button data-draw="draw-ellipse" class="draw-tool-btn w-9 h-9 rounded-lg flex items-center justify-center transition text-sm text-zinc-400 hover:text-zinc-100 hover:bg-zinc-800/70" data-tip="Ellipse" aria-label="Ellipse"></button>
+                </div>
+
                 <!-- Mode Notice Ribbon overlay -->
                 <div id="mode-notice-bar" class="hidden absolute top-4 left-1/2 -translate-x-1/2 bg-emerald-500 text-zinc-950 font-semibold pl-4 pr-2 py-1.5 rounded-full text-xs shadow-xl flex items-center gap-2 z-20">
                     <i class="fa-solid fa-pen-fancy animate-pulse"></i>
-                    <span id="mode-notice-text">Pen Tool: click to place points · click an existing node (square) to connect · click the first point or another end to close · Esc/Enter to finish</span>
+                    <span id="mode-notice-text">Path Tool: click to place points · click an existing node (square) to connect · click the first point or another end to close · Esc/Enter to finish</span>
                     <button id="mode-notice-dismiss" class="ml-1 px-2 py-0.5 rounded-full bg-black/10 hover:bg-black/25 text-zinc-900/80 hover:text-zinc-900 transition text-[10px] font-bold uppercase tracking-wide shrink-0" title="Don't show tool hints again">Dismiss</button>
                 </div>
 
