@@ -1,0 +1,15 @@
+{
+  "name": "vecto-sculpt-e2e",
+  "version": "1.0.0",
+  "private": true,
+  "description": "Black-box Playwright regression suite for the VectoSculpt SVG editor",
+  "scripts": {
+    "test": "playwright test",
+    "test:headed": "HEADED=1 playwright test",
+    "test:ui": "playwright test --ui",
+    "report": "playwright show-report"
+  },
+  "devDependencies": {
+    "@playwright/test": "^1.48.0"
+  }
+}

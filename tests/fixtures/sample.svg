@@ -1,0 +1,5 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 500 500" width="500" height="500">
+  <rect id="imp-rect" x="60" y="60" width="120" height="90" fill="#3b82f6" stroke="#ffffff" stroke-width="2"/>
+  <circle id="imp-circle" cx="330" cy="140" r="55" fill="#ec4899" stroke="#ffffff" stroke-width="2"/>
+  <path id="imp-path" d="M 100 300 L 250 260 L 380 340" fill="none" stroke="#10b981" stroke-width="3"/>
+</svg>

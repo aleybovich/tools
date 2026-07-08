@@ -1,0 +1,98 @@
+# VectoSculpt E2E Tests
+
+Black-box Playwright regression suite. Every test drives the editor through **real
+browser gestures** (mouse clicks/drags, keyboard, real UI controls) and verifies by
+**reading the rendered DOM** (element counts, SVG attributes, CSS classes, panel
+visibility). No internal app functions or state are called — so the tests keep catching
+regressions in actual use even as the code changes underneath.
+
+The editor is loaded directly from the local `vectosculpt_studio_pro.html` via `file://`
+— **no server is started**.
+
+## Running
+
+```bash
+make test-setup   # once: install deps + Chromium
+make test         # run the suite headless
+make test-headed  # watch it drive a real browser
+make test-ui      # Playwright UI runner
+make test-report  # open the last HTML report
+```
+
+(Or from inside `tests/`: `npx playwright test`.)
+
+## How it stays reliable
+
+- **Coordinate mapping** (`helpers/editor.js`): artboard coords (0–500) are mapped to
+  screen pixels via the inner `<svg>`'s own `getScreenCTM` and rounded to whole pixels,
+  so integer clicks land on exact artboard coordinates.
+- **Scale ≥ 1**: the viewport is sized so the board renders at scale ≥ 1 (lossless
+  pixel↔user round-trip) — assertions use exact integers, no tolerances.
+- **Clean start**: each test boots a fresh blank 500×500 canvas; a fresh browser context
+  means empty IndexedDB (no autosave carry-over); mode-hint overlays are suppressed.
+
+---
+
+## Test inventory
+
+### draw.spec.js — shape creation
+- **rectangle: two clicks create a sized `<rect>`, auto-selected** — corner→corner drag-free clicks produce an exactly-sized rect that is auto-selected.
+- **circle: center then radius point** — first click sets center, second sets the radius.
+- **ellipse: center then radii** — first click center, second sets rx/ry independently.
+- **line tool: two clicks create a standalone `<line>`** — start→end clicks yield a `<line>` with the expected endpoints.
+- **path (pen): open polyline finished with Enter** — multi-click then Enter makes an open, unfilled `<path>` (M/L, no Z).
+- **path (pen): closing on the first point yields a filled shape** — clicking back on the first point closes the path (adds `Z`, fills it).
+- **arc tool: chained arc committed as a path with A commands** — clicking points then Enter produces a `<path>` containing arc (`A`) commands.
+- **presets: each preset button adds one path** — each preset (star, heart, …) inserts exactly one new `<path>`.
+
+### select.spec.js — selection
+- **single select: clicking a shape selects it and shows properties** — clicking a shape adds `.canvas-selected` and shows the properties card.
+- **deselect: Escape clears selection** — Escape removes the selection and restores the placeholder.
+- **shift-click adds a second shape to the selection** — shift-clicking a second shape yields a 2-item multi-selection with the multi panel.
+- **marquee selects shapes it encloses** — dragging a marquee over two shapes selects both.
+- **clicking empty artboard selects the canvas** — a click on empty canvas selects the artboard (canvas properties panel).
+
+### transform.spec.js — resize / rotate / nudge
+- **resizing a rectangle by its corner handle changes its size** — dragging the corner handle updates width/height.
+- **resizing a circle by its radius handle changes r** — dragging the radius handle updates `r`.
+- **rotating via the rotate slider adds a rotate transform** — setting the rotate slider applies a `rotate(...)` transform.
+- **arrow key nudges the selected element** — Shift+Arrow moves the selection by a `translate(...)` offset.
+
+### nodes.spec.js — node sculpting
+- **entering node mode reveals one anchor per path point** — switching to node mode shows an anchor handle for every path point.
+- **dragging an anchor rewrites the path geometry** — dragging an anchor updates the path's `d` to the new coordinate.
+- **double-click on a straight segment inserts a node** — double-clicking a segment adds a node (anchor count increases).
+- **deleting a selected node removes it (neighbours reconnect)** — deleting a mid node drops it and reconnects its neighbours.
+- **deleting a node on a 2-point path removes the whole path** — removing a node when only two remain deletes the element.
+- **dragging a virtual control promotes a straight segment to a curve** — dragging an L's virtual control converts it to a `C`.
+- **arc radius handle resizes an arc while keeping it an arc** — dragging the arc handle changes the arc but keeps it an `A` command.
+
+### segments.spec.js — segment (line) type conversion
+- **double-clicking a segment opens the segment panel** — selecting a segment shows the segment-type panel reflecting its current type.
+- **convert a segment to a curve (C)** — choosing "Curve" rewrites the segment as a cubic (`C`).
+- **convert a segment to an arc (A)** — choosing "Arc" rewrites the segment as an arc (`A`).
+- **convert a curve back to a straight line (L)** — choosing "Straight line" restores an `L` segment.
+
+### snapping.spec.js — snapping / welding (isolated; evolves with the engine)
+- **line tool: snapping a new line onto an existing line joins them into a path** — a second line snapped onto the first fuses both into a single `<path>`.
+- **node-drag weld: dragging one path end onto another merges the two paths** — dragging one path's open end onto another's welds them into one element.
+- **node-drag close: dragging one open end onto the other closes the path** — dragging a path's start onto its own end closes it (adds `Z`).
+
+### delete-dup-zorder.spec.js — delete / duplicate / z-order
+- **Delete key removes the selected element** — pressing Delete removes the selected shape.
+- **context-menu delete removes the element** — right-click → Delete element removes it.
+- **duplicate creates an offset copy** — right-click → Duplicate adds a copy nudged by +15,+15.
+- **bring to front / send to back reorders siblings** — the context-menu z-order actions move the element to last/first sibling.
+
+### history.spec.js — undo / redo
+- **undo/redo are disabled on a fresh canvas** — both buttons start disabled with no history.
+- **undo removes the last drawn shape; redo restores it** — undo/redo buttons revert and re-apply a draw.
+- **keyboard undo (Ctrl/Cmd+Z) reverts an edit** — the keyboard shortcut undoes the last action.
+
+### file.spec.js — import / export
+- **importing an SVG loads its shapes onto the canvas** — importing the fixture places its rect/circle/path (by id) on the artboard.
+- **the export dialog opens** — the Export button opens the export modal.
+
+---
+
+_Total: 40 tests across 9 spec files._
