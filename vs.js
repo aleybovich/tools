@@ -376,7 +376,12 @@
         if (document.getElementById('snap-toggle').checked) {
             return { x: Math.round(x/10)*10, y: Math.round(y/10)*10 };
         }
-        return { x: Math.round(x), y: Math.round(y) };
+        // Snap off: round to a step that stays roughly one screen pixel, so nodes move smoothly
+        // when zoomed far in instead of jumping across whole units (which looked like grid-snap
+        // at ~10000% zoom). At normal zoom the step is 1 → clean integer coords as before; zoomed
+        // in it drops toward 0.01 (the precision serializePath keeps), so every pixel is reachable.
+        const step = Math.min(1, Math.max(0.01, 1 / zoomLevel));
+        return { x: Math.round(x/step)*step, y: Math.round(y/step)*step };
     }
     // Screen → the element's own local space (accounts for its transform)
     function clientToLocal(el, clientX, clientY) {
@@ -3156,6 +3161,16 @@
     // Multiplicative zoom: `factor` scales the current level, so a wheel notch or button
     // click feels the same at 50% or 5000%. The ceiling adapts to the drawing size (see maxZoom).
     function adjustZoom(factor) { zoomLevel = Math.max(0.05, Math.min(maxZoom, zoomLevel * factor)); updateViewportScale(); }
+
+    // Per-notch zoom sensitivity for a wheel/pinch gesture. Normal pinch keeps the fine, constant
+    // rate. Holding Shift engages "turbo" zoom: the rate is boosted AND grows with the current
+    // zoom, so crossing 100%→10,000% takes a handful of flicks instead of dozens. Growth is
+    // logarithmic (not exponential) so a gentle gesture still nudges a little even in turbo.
+    const ZOOM_RATE = 0.0015;
+    function zoomRate(turbo) {
+        if (!turbo) return ZOOM_RATE;
+        return ZOOM_RATE * (3 + 3 * Math.log10(Math.max(1, zoomLevel)));
+    }
     function resetZoom() { zoomLevel = 1.0; panX = 0; panY = 0; updateViewportScale(); }
     function zoomToFit() {
         const s = getSvg(); if (!s) return;
@@ -3324,7 +3339,7 @@
             if (e.target.closest('#saved-panel')) return;
             e.preventDefault();
             if (e.altKey && (selectedPath || selection.length)) { scaleSelection(Math.exp(-e.deltaY * 0.0015)); return; }
-            if (e.ctrlKey) adjustZoom(Math.exp(-e.deltaY * 0.0015));
+            if (e.ctrlKey) adjustZoom(Math.exp(-e.deltaY * zoomRate(e.shiftKey)));
             else { panX -= e.deltaX / zoomLevel; panY -= e.deltaY / zoomLevel; updateViewportScale(); }
         }, { passive: false });
 

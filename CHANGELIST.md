@@ -1,5 +1,32 @@
 # Changelog
 
+## v2.1.1
+
+### Fixes
+
+- **Smooth node editing when zoomed way in.** Dragging a node or its control
+  point at very high zoom (around 10,000%) no longer jumps in coarse steps as if
+  grid-snap were on — points now move smoothly and stay exactly where you drop
+  them. The editing precision now scales with the zoom level.
+- **Steadier zoom-to-fit.** Fitting the drawing to the view now lands in the
+  right place the first time, accounting for the floating toolbar.
+
+### Improvements
+
+- **Turbo zoom.** Hold **Shift** while you pinch (or **Shift + Ctrl** and scroll)
+  to zoom much faster, and it ramps up the deeper you're already zoomed — so
+  reaching extreme magnifications like 10,000% takes only a few flicks instead of
+  dozens. Regular pinch still zooms at the fine, steady rate for precise framing.
+- **Keep or discard when starting a new image.** Clicking New now asks whether
+  to keep the current drawing in your Saved Images or discard it, instead of a
+  plain browser prompt — so you don't lose work by accident.
+- **Shift-click layers to multi-select.** Shift-click rows in the Layers list to
+  add or remove them from a selection, just like shift-clicking shapes on the
+  canvas.
+- **Consistent in-app dialogs.** Confirmations and alerts now use the app's own
+  styled dialog instead of the browser's, and dismiss with Esc or a click
+  outside.
+
 ## v2.1.0
 
 ### New drawing toolbar and tools

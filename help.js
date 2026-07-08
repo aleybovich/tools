@@ -99,6 +99,7 @@ Click **Export SVG** at the top right to download your drawing as an SVG file yo
 
 - **Pan** (slide the view): scroll with two fingers on a trackpad, or hold **Ctrl/Cmd** and drag.
 - **Zoom**: pinch on a trackpad, hold **Ctrl** and scroll, or use the **+ / −** buttons. The **fit** button frames your whole drawing.
+- **Turbo zoom**: hold **Shift** while you pinch (or **Shift + Ctrl** and scroll) to zoom much faster — and it speeds up further the deeper you're already zoomed, so reaching extreme magnifications like 10,000% takes only a few flicks.
 
 ---
 
