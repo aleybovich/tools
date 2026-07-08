@@ -36,10 +36,27 @@
     let activeControls = [];               // bezier control-point handles (paths, node mode)
     let activeArcHandles = [];             // arc radius handles (one per A command, node mode)
 
+    // Handle-overlay DOM references (kept so drags update in place instead of rebuilding)
+    let overlayGroup = null;               // the <g> holding all handle elements (mirrors selectedPath transform)
+    let outlineDom = null;                 // dashed selection outline element
+    let anchorDoms = [];                   // parallel to activeHandles  → anchor circle elements
+    let controlDoms = [];                  // parallel to activeControls → control circle elements
+    let arcDoms = [];                      // parallel to activeArcHandles → arc rect elements
+    let lineRecs = [];                     // control-connector lines: { el, aIdx, cmdIdx, xi, yi }
+    let overlaySig = '';                   // structural signature of what drawHandles last drew
+
     // Pen drawing
     let drawingPoints = [];
     let penSnapNodes = [];                  // snap targets (existing anchors) collected on pen entry
+    let penSnapGrid = null;                 // Map<cellKey, node[]> uniform spatial grid over penSnapNodes
+    let penSnapCell = 32;                   // grid cell size in svg-user units
     let penAttach = null;                   // { el, end:'start'|'end' } when the pen extends an open path
+
+    // Layer list virtualization
+    let layerModel = [];                    // element refs backing the layer list (source of truth for count)
+    let layerRowHeight = 0;                 // measured fixed row height (px)
+    let layerScrollRaf = null;              // rAF handle coalescing scroll re-renders
+    let layerListWired = false;             // one-time event wiring flag
 
     // Canvas / artboard selection + resize
     let canvasSelected = false;
@@ -344,43 +361,57 @@
     // Every path anchor + rect corner + circle/ellipse cardinal point, in svg-user coords.
     // Open-path endpoints carry openEnd:'start'|'end' so the pen can merge & close a path.
     function collectSnapNodes() {
-        const svg = getSvg(); if (!svg) return [];
-        const svgCTM = svg.getScreenCTM(); if (!svgCTM) return [];
+        const svg = getSvg(); if (!svg) { penSnapGrid = null; return []; }
+        const svgCTM = svg.getScreenCTM(); if (!svgCTM) { penSnapGrid = null; return []; }
         const svgInv = svgCTM.inverse();
         const nodes = [];
-        const toUser = (el, lx, ly) => {
-            const m = el.getScreenCTM(); if (!m) return null;
-            const sp = svg.createSVGPoint(); sp.x = lx; sp.y = ly;
-            return sp.matrixTransform(m).matrixTransform(svgInv);
+        const CELL = penSnapCell;
+        const grid = new Map();
+        // One matrix per element (svgInv * elementScreenCTM = local → svg-user), then plain
+        // affine arithmetic per node — no createSVGPoint/matrixTransform in the inner loop.
+        const push = (M, lx, ly, el, openEnd) => {
+            const ux = M.a * lx + M.c * ly + M.e;
+            const uy = M.b * lx + M.d * ly + M.f;
+            const n = { ux, uy, el, openEnd };
+            nodes.push(n);
+            const key = Math.floor(ux / CELL) + ',' + Math.floor(uy / CELL);
+            let bucket = grid.get(key); if (!bucket) { bucket = []; grid.set(key, bucket); }
+            bucket.push(n);
         };
+        const matOf = (el) => { const m = el.getScreenCTM(); return m ? svgInv.multiply(m) : null; };
         svg.querySelectorAll('path').forEach(p => {
             if (p.style.display === 'none') return;
+            const M = matOf(p); if (!M) return;
             const cmds = toAbsolute(parsePath(p.getAttribute('d') || ''));
             const hasZ = cmds.some(c => c.type === 'Z');
             let lastDrawable = -1; cmds.forEach((c, i) => { if (c.type !== 'Z') lastDrawable = i; });
             cmds.forEach((c, i) => {
                 if (c.type === 'Z') return;
-                const a = anchorOf(c); const u = toUser(p, a.x, a.y); if (!u) return;
+                const a = anchorOf(c);
                 let openEnd = null;
                 if (!hasZ) { if (i === 0) openEnd = 'start'; else if (i === lastDrawable) openEnd = 'end'; }
-                nodes.push({ ux: u.x, uy: u.y, el: p, openEnd });
+                push(M, a.x, a.y, p, openEnd);
             });
         });
         svg.querySelectorAll('rect').forEach(r => {
             if (r.style.display === 'none') return;
+            const M = matOf(r); if (!M) return;
             const x = +r.getAttribute('x')||0, y = +r.getAttribute('y')||0, w = +r.getAttribute('width')||0, h = +r.getAttribute('height')||0;
-            [[x,y],[x+w,y],[x,y+h],[x+w,y+h]].forEach(([lx,ly]) => { const u = toUser(r,lx,ly); if (u) nodes.push({ ux:u.x, uy:u.y, el:r, openEnd:null }); });
+            [[x,y],[x+w,y],[x,y+h],[x+w,y+h]].forEach(([lx,ly]) => push(M, lx, ly, r, null));
         });
         svg.querySelectorAll('circle').forEach(c => {
             if (c.style.display === 'none') return;
+            const M = matOf(c); if (!M) return;
             const cx = +c.getAttribute('cx')||0, cy = +c.getAttribute('cy')||0, rr = +c.getAttribute('r')||0;
-            [[cx+rr,cy],[cx-rr,cy],[cx,cy+rr],[cx,cy-rr]].forEach(([lx,ly]) => { const u = toUser(c,lx,ly); if (u) nodes.push({ ux:u.x, uy:u.y, el:c, openEnd:null }); });
+            [[cx+rr,cy],[cx-rr,cy],[cx,cy+rr],[cx,cy-rr]].forEach(([lx,ly]) => push(M, lx, ly, c, null));
         });
         svg.querySelectorAll('ellipse').forEach(el => {
             if (el.style.display === 'none') return;
+            const M = matOf(el); if (!M) return;
             const cx = +el.getAttribute('cx')||0, cy = +el.getAttribute('cy')||0, rx = +el.getAttribute('rx')||0, ry = +el.getAttribute('ry')||0;
-            [[cx+rx,cy],[cx-rx,cy],[cx,cy+ry],[cx,cy-ry]].forEach(([lx,ly]) => { const u = toUser(el,lx,ly); if (u) nodes.push({ ux:u.x, uy:u.y, el, openEnd:null }); });
+            [[cx+rx,cy],[cx-rx,cy],[cx,cy+ry],[cx,cy-ry]].forEach(([lx,ly]) => push(M, lx, ly, el, null));
         });
+        penSnapGrid = grid;
         return nodes;
     }
     // Nearest snap node to a screen point, within ~10px, or null.
@@ -389,9 +420,26 @@
         const u = clientToSvgUser(clientX, clientY);
         const tol = 10 / zoomLevel;
         let best = null, bestD = tol;
-        for (const n of penSnapNodes) {
-            const d = Math.hypot(n.ux - u.x, n.uy - u.y);
-            if (d <= bestD) { bestD = d; best = n; }
+        if (!penSnapGrid) {                          // fallback: linear scan
+            for (const n of penSnapNodes) {
+                const d = Math.hypot(n.ux - u.x, n.uy - u.y);
+                if (d <= bestD) { bestD = d; best = n; }
+            }
+            return best;
+        }
+        // Only inspect the ring of grid cells that can hold a node within `tol`.
+        const cell = penSnapCell;
+        const ring = Math.max(1, Math.ceil(tol / cell));
+        const cx = Math.floor(u.x / cell), cy = Math.floor(u.y / cell);
+        for (let gx = cx - ring; gx <= cx + ring; gx++) {
+            for (let gy = cy - ring; gy <= cy + ring; gy++) {
+                const bucket = penSnapGrid.get(gx + ',' + gy);
+                if (!bucket) continue;
+                for (const n of bucket) {
+                    const d = Math.hypot(n.ux - u.x, n.uy - u.y);
+                    if (d <= bestD) { bestD = d; best = n; }
+                }
+            }
         }
         return best;
     }
@@ -513,6 +561,8 @@
         async _doSave() {
             const svg = getSvg();
             if (!svg) return;
+            // Don't persist an empty artboard (no shapes) — nothing worth restoring.
+            if (!svg.querySelector('path, polygon, polyline, rect, circle, ellipse')) return;
             try {
                 const db = await this.ensureDb();
                 const svgString = new XMLSerializer().serializeToString(svg);
@@ -635,8 +685,7 @@
             if (!t.id) t.id = generateId();
             if (t.tagName === 'polygon' || t.tagName === 'polyline') convertPolygonToPath(t);
         });
-        normalizeAllPaths();
-
+        
         landingSplash.classList.add('hidden');
         syncCanvasDataUI();
         requestAnimationFrame(zoomToFit);
@@ -732,38 +781,121 @@
     // =============================================================
     //  LAYER LIST
     // =============================================================
-    function syncCanvasDataUI() {
-        const mainSvg = getSvg();
-        layerItemsContainer.innerHTML = '';
-        if (!mainSvg) { layerCountBadge.innerText = '0'; layersEmpty.classList.remove('hidden'); return; }
+    // The layer list is VIRTUALIZED: only the rows in (or near) the viewport are in the
+    // DOM. `layerModel` is the source of truth for how many layers exist; the count badge
+    // reflects layerModel.length. Rows are absolutely positioned inside a full-height
+    // spacer container so scrolling only re-renders a small window.
+    const LAYER_ROW_CLASS = 'layer-item flex items-center justify-between p-2 rounded-lg text-xs font-medium cursor-pointer transition hover:bg-zinc-800/60';
+    const LAYER_OVERSCAN = 10;
 
-        const nodes = mainSvg.querySelectorAll('path, polygon, polyline, rect, circle, ellipse');
-        layerCountBadge.innerText = nodes.length;
-        layersEmpty.classList.toggle('hidden', nodes.length > 0);
+    function wireLayerList() {
+        if (layerListWired) return; layerListWired = true;
+        layerItemsContainer.style.position = 'relative';
+        const layerList = document.getElementById('layer-list');
+        // Row click → select; eye button → toggle visibility (event delegation, no inline handlers)
+        layerItemsContainer.addEventListener('click', (e) => {
+            const row = e.target.closest('.layer-item'); if (!row) return;
+            const id = row.dataset.id; if (!id) return;
+            const toggleBtn = e.target.closest('[data-role="toggle"]');
+            if (toggleBtn) { toggleElementVisibility(id, toggleBtn); return; }
+            selectElementById(id);
+        });
+        if (layerList) layerList.addEventListener('scroll', () => {
+            if (layerScrollRaf) return;
+            layerScrollRaf = requestAnimationFrame(() => { layerScrollRaf = null; renderLayerWindow(); });
+        }, { passive: true });
+    }
 
-        nodes.forEach(node => {
-            const id = node.id;
-            const fill = node.getAttribute('fill') || '#FFFFFF';
-            const stroke = node.getAttribute('stroke') || 'none';
-            const tag = node.tagName.toUpperCase();
-            const item = document.createElement('div');
-            const active = (selectedPath && selectedPath.id === id) || selection.some(s => s.id === id);
-            item.className = `layer-item flex items-center justify-between p-2 rounded-lg text-xs font-medium cursor-pointer transition hover:bg-zinc-800/60 ${active ? 'bg-zinc-800 text-emerald-400' : 'text-zinc-300'}`;
-            item.id = `layer-item-${id}`;
-            item.innerHTML = `
-                <div class="flex items-center gap-2.5 min-w-0" onclick="selectElementById('${id}')">
+    // Measure one real row's height once (content height + the list's 4px gap).
+    function measureLayerRowHeight() {
+        if (layerRowHeight) return layerRowHeight;
+        const probe = document.createElement('div');
+        probe.className = LAYER_ROW_CLASS;
+        probe.style.cssText = 'position:absolute;visibility:hidden;left:0;right:0;';
+        probe.innerHTML = '<div class="flex items-center gap-2.5 min-w-0"><div class="w-3.5 h-3.5 rounded border shrink-0"></div><span class="truncate font-mono text-[11px]">probe</span></div><div class="layer-actions flex items-center gap-1.5"><span class="text-[9px] uppercase font-mono mr-1">P</span></div>';
+        layerItemsContainer.appendChild(probe);
+        layerRowHeight = Math.max(28, Math.round(probe.getBoundingClientRect().height) + 4);
+        probe.remove();
+        return layerRowHeight;
+    }
+
+    function buildLayerRow(node, top, activeIds) {
+        const id = node.id;
+        const fill = node.getAttribute('fill') || '#FFFFFF';
+        const stroke = node.getAttribute('stroke') || 'none';
+        const tag = node.tagName.toUpperCase();
+        const active = activeIds.has(id);
+        const hidden = node.style.display === 'none';
+        const item = document.createElement('div');
+        item.className = LAYER_ROW_CLASS + (active ? ' bg-zinc-800 text-emerald-400' : ' text-zinc-300');
+        item.id = `layer-item-${id}`;
+        item.dataset.id = id;
+        item.style.cssText = `position:absolute;left:0;right:0;top:${top}px;`;
+        const eyeCls = hidden ? 'fa-regular fa-eye-slash text-[11px] text-zinc-600' : 'fa-regular fa-eye text-[11px]';
+        item.innerHTML = `
+                <div class="flex items-center gap-2.5 min-w-0" data-role="select">
                     <div class="w-3.5 h-3.5 rounded border border-zinc-700/60 shadow shrink-0" style="background-color:${fill==='none'?'transparent':fill};border-color:${stroke==='none'?'#3f3f46':stroke}"></div>
                     <span class="truncate font-mono text-[11px]">${id}</span>
                 </div>
                 <div class="layer-actions opacity-40 hover:opacity-100 flex items-center gap-1.5 transition">
                     <span class="text-[9px] text-zinc-600 uppercase font-mono mr-1">${tag}</span>
-                    <button onclick="toggleElementVisibility('${id}', this)" class="text-zinc-400 hover:text-zinc-100 p-0.5">
-                        <i class="fa-regular fa-eye text-[11px]"></i>
+                    <button data-role="toggle" class="text-zinc-400 hover:text-zinc-100 p-0.5">
+                        <i class="${eyeCls}"></i>
                     </button>
                 </div>`;
-            layerItemsContainer.appendChild(item);
-        });
+        return item;
+    }
 
+    // Render only the rows visible in the scroll viewport (+ overscan).
+    function renderLayerWindow() {
+        if (!layerModel.length) { layerItemsContainer.replaceChildren(); layerItemsContainer.style.height = '0px'; return; }
+        const rowH = measureLayerRowHeight();
+        const layerList = document.getElementById('layer-list');
+        const scrollTop = layerList ? layerList.scrollTop : 0;
+        const viewH = layerList ? layerList.clientHeight : 800;
+        layerItemsContainer.style.height = (layerModel.length * rowH) + 'px';
+        const first = Math.max(0, Math.floor(scrollTop / rowH) - LAYER_OVERSCAN);
+        const last = Math.min(layerModel.length - 1, Math.ceil((scrollTop + viewH) / rowH) + LAYER_OVERSCAN);
+        const activeIds = new Set(selection.map(s => s.id));
+        if (selectedPath) activeIds.add(selectedPath.id);
+        const rows = [];
+        for (let i = first; i <= last; i++) {
+            const node = layerModel[i]; if (!node) continue;
+            rows.push(buildLayerRow(node, i * rowH, activeIds));
+        }
+        layerItemsContainer.replaceChildren(...rows);
+    }
+
+    // Coalesce bursts of highlight/selection changes into a single window re-render.
+    function scheduleLayerRender() {
+        if (layerScrollRaf) return;
+        layerScrollRaf = requestAnimationFrame(() => { layerScrollRaf = null; renderLayerWindow(); });
+    }
+
+    // Scroll the layer list so the given element's row is visible (only if out of view).
+    function scrollLayerIntoView(id) {
+        const layerList = document.getElementById('layer-list'); if (!layerList || !layerModel.length) return;
+        const idx = layerModel.findIndex(n => n.id === id);
+        if (idx < 0) return;
+        const rowH = measureLayerRowHeight();
+        const top = idx * rowH;
+        const viewTop = layerList.scrollTop, viewBottom = viewTop + layerList.clientHeight;
+        if (top < viewTop) layerList.scrollTop = top;
+        else if (top + rowH > viewBottom) layerList.scrollTop = top + rowH - layerList.clientHeight;
+        renderLayerWindow();
+    }
+
+    function syncCanvasDataUI() {
+        wireLayerList();
+        const mainSvg = getSvg();
+        if (!mainSvg) { layerModel = []; layerItemsContainer.replaceChildren(); layerItemsContainer.style.height = '0px'; layerCountBadge.innerText = '0'; layersEmpty.classList.remove('hidden'); return; }
+
+        layerModel = Array.from(mainSvg.querySelectorAll('path, polygon, polyline, rect, circle, ellipse'));
+        layerCountBadge.innerText = layerModel.length;
+        layersEmpty.classList.toggle('hidden', layerModel.length > 0);
+
+        // Re-resolve live element refs for the current selection (they may have been
+        // replaced by an undo/restore) and re-apply the canvas-selected class.
         if (selectedPath) {
             const again = document.getElementById(selectedPath.id);
             if (again) { selectedPath = again; selectedPath.classList.add('canvas-selected'); }
@@ -772,6 +904,8 @@
             selection = selection.map(s => document.getElementById(s.id)).filter(Boolean);
             selection.forEach(el => el.classList.add('canvas-selected'));
         }
+
+        renderLayerWindow();
     }
 
     function toggleElementVisibility(id, btn) {
@@ -843,8 +977,9 @@
     }
 
     function highlightLayer(id, on) {
-        const li = document.getElementById(`layer-item-${id}`);
-        if (li) { li.classList.toggle('bg-zinc-800', on); li.classList.toggle('text-emerald-400', on); }
+        // Row active state is derived from selectedPath/selection when the virtual list
+        // renders, so a highlight change just needs a (coalesced) window re-render.
+        scheduleLayerRender();
     }
 
     function selectElementById(id) {
@@ -854,21 +989,18 @@
         hideMultiPanel();
 
         // drop any elements no longer in the single selection
-        selection.forEach(s => { if (s !== el) { s.classList.remove('canvas-selected'); highlightLayer(s.id, false); } });
+        selection.forEach(s => { if (s !== el) { s.classList.remove('canvas-selected'); } });
         selection = [el];
 
         if (selectedPath && selectedPath !== el) {
             selectedPath.classList.remove('canvas-selected');
-            const old = document.getElementById(`layer-item-${selectedPath.id}`);
-            if (old) old.classList.remove('bg-zinc-800', 'text-emerald-400');
         }
 
         selectedPath = el;
         selectedHandle = null;
         clearSegmentSelection();
         el.classList.add('canvas-selected');
-        const layer = document.getElementById(`layer-item-${id}`);
-        if (layer) layer.classList.add('bg-zinc-800', 'text-emerald-400');
+        scrollLayerIntoView(id);   // re-renders the window → reflects the new active row
 
         selectionPlaceholder.classList.add('hidden');
         propertiesCard.classList.remove('hidden');
@@ -1242,7 +1374,12 @@
     // =============================================================
     //  HANDLE MODEL
     // =============================================================
-    function clearHandlesOverlay() { handlesOverlay.innerHTML = ''; }
+    function clearHandlesOverlay() {
+        handlesOverlay.replaceChildren();
+        overlayGroup = null; outlineDom = null;
+        anchorDoms = []; controlDoms = []; arcDoms = []; lineRecs = [];
+        overlaySig = '';
+    }
 
     function buildHandles(el) {
         activeHandles = []; activeControls = []; activeArcHandles = []; activeCommands = [];
@@ -1343,18 +1480,35 @@
         return o;
     }
 
-    function drawHandles() {
-        clearHandlesOverlay();
-        if (!selectedPath) return;
+    // Structural fingerprint of what drawHandles drew. If this changes between frames
+    // (e.g. a virtual control promotes an L to a C, adding lines), we must do a full
+    // rebuild instead of an in-place position update.
+    function handleSignature() {
+        let links = 0;
+        for (const h of activeHandles) links += h.links ? h.links.length : 0;
+        return activeHandles.length + '|' + activeControls.length + '|' + activeArcHandles.length + '|' +
+               links + '|' + (currentMode === 'node' ? 'n' : 's') + '|' +
+               (selectedPath ? selectedPath.tagName : '') + '|' + (selectedSegment ? 's' : '');
+    }
 
+    function drawHandles() {
+        wireHandleOverlay();
+        // reset ref bookkeeping (clearHandlesOverlay also does, but we rebuild g fresh here)
+        overlayGroup = null; outlineDom = null;
+        anchorDoms = []; controlDoms = []; arcDoms = []; lineRecs = [];
+        if (!selectedPath) { handlesOverlay.replaceChildren(); overlaySig = ''; return; }
+
+        // Build the whole overlay in a detached <g>, then attach once (single reflow).
+        // Handles carry data-kind/data-idx so a single delegated listener on the overlay
+        // dispatches mousedown — far cheaper than a listener per element.
         const g = createNS('g');
         const tf = selectedPath.getAttribute('transform');
         if (tf) g.setAttribute('transform', tf);
-        handlesOverlay.appendChild(g);
+        overlayGroup = g;
 
         // Dashed selection outline first, so handles/controls render on top of it
         const outline = buildOutlineShape(selectedPath);
-        if (outline) g.appendChild(outline);
+        if (outline) { g.appendChild(outline); outlineDom = outline; }
 
         // Node mode: control-point connector lines + control handles
         if (currentMode === 'node' && selectedPath.tagName === 'path') {
@@ -1363,20 +1517,22 @@
                 const mini = segmentMiniPath(selectedSegment.cmdIdx);
                 if (mini) { const sp = createNS('path'); sp.setAttribute('d', mini); sp.setAttribute('class', 'segment-selected'); g.appendChild(sp); }
             }
-            activeHandles.forEach(a => a.links.forEach(link => {
+            activeHandles.forEach((a, aIdx) => a.links.forEach(link => {
                 const c = activeCommands[link.cmdIdx];
                 const line = createNS('line');
                 line.setAttribute('x1', a.x); line.setAttribute('y1', a.y);
                 line.setAttribute('x2', c.args[link.xi]); line.setAttribute('y2', c.args[link.yi]);
                 line.setAttribute('class', 'control-line');
                 g.appendChild(line);
+                lineRecs.push({ el: line, aIdx, cmdIdx: link.cmdIdx, xi: link.xi, yi: link.yi });
             }));
             activeControls.forEach((cp, idx) => {
                 const c = createNS('circle');
                 c.setAttribute('cx', cp.x); c.setAttribute('cy', cp.y); c.setAttribute('r', 4.5);
                 c.setAttribute('class', 'control-handle');
-                c.addEventListener('mousedown', e => startControlDrag(idx, e));
+                c.setAttribute('data-kind', 'control'); c.setAttribute('data-idx', idx);
                 g.appendChild(c);
+                controlDoms[idx] = c;
             });
             // Arc radius handles (amber diamonds) — drag to resize the arc, staying circular
             activeArcHandles.forEach((ah, idx) => {
@@ -1386,8 +1542,9 @@
                 r.setAttribute('width', s * 2); r.setAttribute('height', s * 2);
                 r.setAttribute('transform', `rotate(45 ${ah.x} ${ah.y})`);
                 r.setAttribute('class', 'arc-handle');
-                r.addEventListener('mousedown', e => startArcRadiusDrag(idx, e));
+                r.setAttribute('data-kind', 'arc'); r.setAttribute('data-idx', idx);
                 g.appendChild(r);
+                arcDoms[idx] = r;
             });
         }
 
@@ -1397,8 +1554,52 @@
             c.setAttribute('cx', h.x); c.setAttribute('cy', h.y); c.setAttribute('r', 6);
             const sel = selectedHandle && selectedHandle.kind === 'anchor' && selectedHandle.index === idx;
             c.setAttribute('class', 'node-handle' + (sel ? ' selected-node' : ''));
-            c.addEventListener('mousedown', e => startAnchorDrag(idx, e));
+            c.setAttribute('data-kind', 'anchor'); c.setAttribute('data-idx', idx);
             g.appendChild(c);
+            anchorDoms[idx] = c;
+        });
+
+        handlesOverlay.replaceChildren(g);
+        overlaySig = handleSignature();
+    }
+
+    // Move existing handle/line/outline elements to match the current geometry model
+    // WITHOUT recreating them. Only valid when the structure is unchanged (same signature).
+    function updateHandlePositionsInPlace() {
+        for (let i = 0; i < activeHandles.length; i++) {
+            const h = activeHandles[i], el = anchorDoms[i];
+            if (el) { el.setAttribute('cx', h.x); el.setAttribute('cy', h.y); }
+        }
+        for (let i = 0; i < activeControls.length; i++) {
+            const cp = activeControls[i], el = controlDoms[i];
+            if (el) { el.setAttribute('cx', cp.x); el.setAttribute('cy', cp.y); }
+        }
+        for (let i = 0; i < activeArcHandles.length; i++) {
+            const ah = activeArcHandles[i], el = arcDoms[i];
+            if (el) { const s = 5; el.setAttribute('x', ah.x - s); el.setAttribute('y', ah.y - s); el.setAttribute('transform', `rotate(45 ${ah.x} ${ah.y})`); }
+        }
+        for (const rec of lineRecs) {
+            const a = activeHandles[rec.aIdx], c = activeCommands[rec.cmdIdx];
+            if (a && c) { rec.el.setAttribute('x1', a.x); rec.el.setAttribute('y1', a.y); rec.el.setAttribute('x2', c.args[rec.xi]); rec.el.setAttribute('y2', c.args[rec.yi]); }
+        }
+        if (outlineDom && selectedPath && selectedPath.tagName === 'path') {
+            outlineDom.setAttribute('d', selectedPath.getAttribute('d') || '');
+        }
+    }
+
+    // One delegated mousedown listener for the whole handle overlay (handles carry
+    // data-kind/data-idx). Wired once.
+    let handleOverlayWired = false;
+    function wireHandleOverlay() {
+        if (handleOverlayWired) return; handleOverlayWired = true;
+        handlesOverlay.addEventListener('mousedown', (e) => {
+            const t = e.target;
+            const kind = t && t.getAttribute && t.getAttribute('data-kind');
+            if (!kind) return;
+            const idx = +t.getAttribute('data-idx');
+            if (kind === 'anchor') startAnchorDrag(idx, e);
+            else if (kind === 'control') startControlDrag(idx, e);
+            else if (kind === 'arc') startArcRadiusDrag(idx, e);
         });
     }
 
@@ -1526,7 +1727,7 @@
         if (!h) return;
         const anchorCount = activeCommands.filter(c => c.type !== 'Z').length;
         if (anchorCount <= 2) {
-            triggerAlert('Cannot Remove Node', 'A path needs at least two points. Use “Delete Element” to remove the whole shape.');
+            triggerAlert('Cannot Remove Node', 'A path needs at least two points. Use "Delete Element" to remove the whole shape.');
             return;
         }
         HistoryManager.record();
@@ -2049,29 +2250,42 @@
             let ty = shapeDragStart.ty + (u.y - shapeDragStart.uy);
             if (document.getElementById('snap-toggle').checked) { tx = Math.round(tx/10)*10; ty = Math.round(ty/10)*10; }
             setTransformState(selectedPath, { tx, ty, deg: shapeDragStart.deg });
-            drawHandles();
-            syncLiveCode();
+            // Handles' local coords don't change during a translate — only the group transform.
+            if (overlayGroup) overlayGroup.setAttribute('transform', selectedPath.getAttribute('transform') || '');
+            else drawHandles();
+            // syncLiveCode() is deferred to drag end (see handleDragEnd)
         } else if (dragMode === 'anchor') {
             moveAnchor(dragIndex, clientToLocal(selectedPath, e.clientX, e.clientY));
             buildHandles(selectedPath);   // refresh cached handle positions so the dot tracks the corner
-            drawHandles(); syncLiveCode();
+            refreshHandlesAfterMove();
         } else if (dragMode === 'control') {
             moveControl(dragIndex, clientToLocal(selectedPath, e.clientX, e.clientY));
             buildHandles(selectedPath);   // refresh cached handle positions so the dot tracks the mouse
-            drawHandles(); syncLiveCode();
+            refreshHandlesAfterMove();
         } else if (dragMode === 'arc-radius') {
             moveArcRadius(dragIndex, clientToLocal(selectedPath, e.clientX, e.clientY));
             buildHandles(selectedPath);
-            drawHandles(); syncLiveCode();
+            refreshHandlesAfterMove();
+        }
+    }
+
+    // After a node/control/arc move + buildHandles: update the overlay in place when the
+    // structure is unchanged; otherwise (e.g. a virtual handle promoted an L to a curve,
+    // or spliced a new command) fall back to a full rebuild for this frame.
+    function refreshHandlesAfterMove() {
+        if (selectedPath && selectedPath.tagName === 'path' && overlayGroup && handleSignature() === overlaySig) {
+            updateHandlePositionsInPlace();
+        } else {
+            drawHandles();
         }
     }
 
     function handleDragEnd() {
         if (dragMode === 'marquee') { finalizeMarquee(); }
         else if (dragMode === 'group') { HistoryManager.commit(); showToast(`Moved ${selection.length} layers`); syncCanvasDataUI(); }
-        else if (dragMode === 'anchor' || dragMode === 'control') { HistoryManager.commit(); showToast('Node adjusted'); syncCanvasDataUI(); }
-        else if (dragMode === 'arc-radius') { HistoryManager.commit(); showToast('Arc radius changed'); syncCanvasDataUI(); }
-        else if (dragMode === 'shape') { HistoryManager.commit(); showToast('Element moved'); syncCanvasDataUI(); }
+        else if (dragMode === 'anchor' || dragMode === 'control') { HistoryManager.commit(); showToast('Node adjusted'); drawHandles(); syncLiveCode(); syncCanvasDataUI(); }
+        else if (dragMode === 'arc-radius') { HistoryManager.commit(); showToast('Arc radius changed'); drawHandles(); syncLiveCode(); syncCanvasDataUI(); }
+        else if (dragMode === 'shape') { HistoryManager.commit(); showToast('Element moved'); drawHandles(); syncLiveCode(); syncCanvasDataUI(); }
         else if (dragMode === 'canvas-resize') { HistoryManager.commit(); showToast('Canvas resized'); }
         if (dragMode === 'pan') document.getElementById('viewport-area').style.cursor = 'default';
         marquePending = null;

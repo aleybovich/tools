@@ -29,10 +29,7 @@
                 linear-gradient(to bottom, #1f1f23 1px, transparent 1px);
             background-size: 20px 20px;
         }
-        /* Selected elements keep their own real fill/stroke — the dashed selection
-           indicator is drawn on the overlay (.selection-outline) so even a thick
-           stroke stays fully visible and edits preview live. */
-        .canvas-selected { }
+
         /* Dashed marching-ants outline that hugs the selected shape, drawn on top */
         .selection-outline {
             fill: none;
@@ -53,7 +50,6 @@
             stroke: #ffffff;
             stroke-width: 2px;
             cursor: move;
-            filter: drop-shadow(0px 2px 4px rgba(0,0,0,0.5));
             transition: fill 0.15s, r 0.15s;
             pointer-events: auto !important; /* Enable mouse actions on handles inside overlay */
         }
@@ -66,6 +62,7 @@
             stroke: #ffffff !important;
             stroke-width: 3px !important;
             r: 8.5px !important;
+            filter: drop-shadow(0px 2px 4px rgba(0,0,0,0.5)); /* only one node → cheap */
         }
         .layer-item:hover .layer-actions {
             opacity: 1;
@@ -96,7 +93,6 @@
             stroke: #ffffff;
             stroke-width: 1.5px;
             cursor: move;
-            filter: drop-shadow(0px 1px 2px rgba(0,0,0,0.5));
             pointer-events: auto !important;
             transition: fill 0.15s;
         }
@@ -107,7 +103,6 @@
             stroke: #ffffff;
             stroke-width: 1.5px;
             cursor: pointer;
-            filter: drop-shadow(0px 1px 2px rgba(0,0,0,0.5));
             pointer-events: auto !important;
             transition: fill 0.15s;
         }
