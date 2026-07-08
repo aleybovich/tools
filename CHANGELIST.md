@@ -1,5 +1,12 @@
 # Changelog
 
+## v2.0.1
+
+- **Steadier node handles.** Editing points now stay the same size on screen no
+  matter how far you zoom in or out.
+- **Clearer cursors.** The pointer shows a finger when hovering a node and a
+  crosshair while you drag one.
+
 ## v2.0.0
 
 ### Significant performance improvements

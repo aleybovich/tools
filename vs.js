@@ -1510,6 +1510,10 @@
         const outline = buildOutlineShape(selectedPath);
         if (outline) { g.appendChild(outline); outlineDom = outline; }
 
+        // Handles live in the (CSS-scaled) canvas, so divide every size by the
+        // zoom level to keep them a constant few pixels on screen at any zoom.
+        const k = 1 / zoomLevel;
+
         // Node mode: control-point connector lines + control handles
         if (currentMode === 'node' && selectedPath.tagName === 'path') {
             // highlight a selected segment (double-clicked) beneath everything else
@@ -1528,7 +1532,8 @@
             }));
             activeControls.forEach((cp, idx) => {
                 const c = createNS('circle');
-                c.setAttribute('cx', cp.x); c.setAttribute('cy', cp.y); c.setAttribute('r', 4.5);
+                c.setAttribute('cx', cp.x); c.setAttribute('cy', cp.y); c.setAttribute('r', 3.5 * k);
+                c.style.strokeWidth = (1.5 * k) + 'px';
                 c.setAttribute('class', 'control-handle');
                 c.setAttribute('data-kind', 'control'); c.setAttribute('data-idx', idx);
                 g.appendChild(c);
@@ -1536,8 +1541,9 @@
             });
             // Arc radius handles (amber diamonds) — drag to resize the arc, staying circular
             activeArcHandles.forEach((ah, idx) => {
-                const s = 5;
+                const s = 4 * k;
                 const r = createNS('rect');
+                r.style.strokeWidth = (1.5 * k) + 'px';
                 r.setAttribute('x', ah.x - s); r.setAttribute('y', ah.y - s);
                 r.setAttribute('width', s * 2); r.setAttribute('height', s * 2);
                 r.setAttribute('transform', `rotate(45 ${ah.x} ${ah.y})`);
@@ -1551,8 +1557,10 @@
         // Anchor / shape handles (always shown when something is selected)
         activeHandles.forEach((h, idx) => {
             const c = createNS('circle');
-            c.setAttribute('cx', h.x); c.setAttribute('cy', h.y); c.setAttribute('r', 6);
             const sel = selectedHandle && selectedHandle.kind === 'anchor' && selectedHandle.index === idx;
+            c.setAttribute('cx', h.x); c.setAttribute('cy', h.y);
+            c.setAttribute('r', (sel ? 5 : 4) * k);
+            c.style.strokeWidth = ((sel ? 3 : 2) * k) + 'px';
             c.setAttribute('class', 'node-handle' + (sel ? ' selected-node' : ''));
             c.setAttribute('data-kind', 'anchor'); c.setAttribute('data-idx', idx);
             g.appendChild(c);
@@ -1610,6 +1618,7 @@
         didShapeInteract = true;
         dragMode = 'anchor'; dragIndex = idx;
         selectedHandle = { kind: 'anchor', index: idx };
+        document.body.classList.add('node-dragging');   // crosshair while dragging a node
         HistoryManager.begin();
         drawHandles();
     }
@@ -2288,6 +2297,7 @@
         else if (dragMode === 'shape') { HistoryManager.commit(); showToast('Element moved'); drawHandles(); syncLiveCode(); syncCanvasDataUI(); }
         else if (dragMode === 'canvas-resize') { HistoryManager.commit(); showToast('Canvas resized'); }
         if (dragMode === 'pan') document.getElementById('viewport-area').style.cursor = 'default';
+        document.body.classList.remove('node-dragging');
         marquePending = null;
         dragMode = null; dragIndex = null; shapeDragStart = null; canvasResizeStart = null; canvasResizeDir = null; groupDragStart = null;
     }
@@ -2310,6 +2320,7 @@
         document.getElementById('zoom-text').innerText = `${Math.round(zoomLevel * 100)}%`;
         canvasWrapper.style.transform = `scale(${zoomLevel}) translate(${panX}px, ${panY}px)`;
         if (canvasSelected && dragMode !== 'canvas-resize') drawCanvasHandles();
+        if (selectedPath && !dragMode) drawHandles();   // rescale node handles to stay constant on screen
     }
 
     // =============================================================

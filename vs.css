@@ -45,25 +45,29 @@
                 stroke-dashoffset: -1000;
             }
         }
+        /* Radius + stroke-width are set inline (JS) and scaled by 1/zoom so the
+           handle stays a constant few px on screen at any zoom. */
         .node-handle {
             fill: #ef4444;
             stroke: #ffffff;
             stroke-width: 2px;
-            cursor: move;
-            transition: fill 0.15s, r 0.15s;
+            cursor: pointer;   /* pointer finger on hover; crosshair once dragging (body.node-dragging) */
+            transition: fill 0.15s;
             pointer-events: auto !important; /* Enable mouse actions on handles inside overlay */
         }
         .node-handle:hover {
             fill: #fbbf24;
-            r: 8px;
         }
         .node-handle.selected-node {
             fill: #06b6d4 !important; /* Visual indicator for selected node handle */
             stroke: #ffffff !important;
             stroke-width: 3px !important;
-            r: 8.5px !important;
             filter: drop-shadow(0px 2px 4px rgba(0,0,0,0.5)); /* only one node → cheap */
         }
+        /* While a node is being dragged, show the crosshair over the canvas + handles */
+        body.node-dragging #handles-overlay,
+        body.node-dragging #handles-overlay *,
+        body.node-dragging .node-handle { cursor: crosshair !important; }
         .layer-item:hover .layer-actions {
             opacity: 1;
         }
