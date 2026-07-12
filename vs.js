@@ -3674,11 +3674,11 @@
     }
 
     // Rasterize the clean SVG onto a canvas and download as PNG.
-    function triggerPNGDownload(scale, bgColor) {
+    function triggerPNGDownload(scale, bgColor, explicitSize = null) {
         const built = buildExportSvg();
         if (!built) { triggerAlert('Empty Workspace', 'Nothing loaded to export yet.'); return; }
-        const outW = Math.max(1, Math.round(built.width  * scale));
-        const outH = Math.max(1, Math.round(built.height * scale));
+        const outW = explicitSize ? Math.max(1, Math.round(explicitSize.w)) : Math.max(1, Math.round(built.width  * scale));
+        const outH = explicitSize ? Math.max(1, Math.round(explicitSize.h)) : Math.max(1, Math.round(built.height * scale));
 
         // base64 data URL avoids canvas tainting from blob-URL edge cases across browsers.
         const dataUrl = 'data:image/svg+xml;base64,' + btoa(unescape(encodeURIComponent(built.svgString)));
@@ -3700,7 +3700,68 @@
     }
 
     // ---- Export modal (format picker + PNG options) ----
-    const ExportUI = { format: 'svg', scale: 2, bg: 'transparent', color: '#ffffff' };
+    const ExportUI = {
+        format: 'svg',
+        scale: 2,
+        scaleMode: 'preset',
+        customMode: 'percent',
+        customPercent: 100,
+        customWidth: '',
+        customHeight: '',
+        bg: 'transparent',
+        color: '#ffffff'
+    };
+
+    function getExportBaseDims() {
+        if (!getSvg()) return { w: 0, h: 0 };
+        const s = getSvg();
+        const vb = (s.getAttribute('viewBox') || '').split(/[ ,]+/).map(Number);
+        const w = parseFloat(s.getAttribute('width')) || (vb.length === 4 ? vb[2] : 0) || 500;
+        const h = parseFloat(s.getAttribute('height')) || (vb.length === 4 ? vb[3] : 0) || 500;
+        return { w, h };
+    }
+
+    function resolveExportPngSize(base) {
+        if (ExportUI.scaleMode !== 'custom') {
+            return {
+                w: Math.max(1, Math.round(base.w * ExportUI.scale)),
+                h: Math.max(1, Math.round(base.h * ExportUI.scale))
+            };
+        }
+
+        if (ExportUI.customMode === 'percent') {
+            const pctRaw = Number(ExportUI.customPercent);
+            const pct = Number.isFinite(pctRaw) && pctRaw > 0 ? pctRaw : 100;
+            const k = pct / 100;
+            return {
+                w: Math.max(1, Math.round(base.w * k)),
+                h: Math.max(1, Math.round(base.h * k))
+            };
+        }
+
+        const aspect = base.w > 0 ? (base.h / base.w) : 1;
+        const wRaw = Number(ExportUI.customWidth);
+        const hRaw = Number(ExportUI.customHeight);
+        const hasW = Number.isFinite(wRaw) && wRaw > 0;
+        const hasH = Number.isFinite(hRaw) && hRaw > 0;
+
+        let w = hasW ? wRaw : null;
+        let h = hasH ? hRaw : null;
+
+        if (!hasW && !hasH) {
+            return {
+                w: Math.max(1, Math.round(base.w)),
+                h: Math.max(1, Math.round(base.h))
+            };
+        }
+        if (!hasW) w = h / aspect;
+        if (!hasH) h = w * aspect;
+
+        return {
+            w: Math.max(1, Math.round(w)),
+            h: Math.max(1, Math.round(h))
+        };
+    }
 
     function openExportModal() {
         if (!getSvg()) { triggerAlert('Empty Workspace', 'Nothing loaded to export yet.'); return; }
@@ -3717,33 +3778,71 @@
             btn.classList.add(...(on ? activeCls : idleCls));
         };
         document.querySelectorAll('.export-fmt-btn').forEach(b => setSeg(b, b.dataset.fmt === ExportUI.format));
-        document.querySelectorAll('.export-scale-btn').forEach(b => setSeg(b, +b.dataset.scale === ExportUI.scale));
+        document.querySelectorAll('.export-scale-btn').forEach((b) => {
+            const isCustomBtn = b.dataset.scale === 'custom';
+            const isOn = isCustomBtn ? ExportUI.scaleMode === 'custom' : (ExportUI.scaleMode === 'preset' && +b.dataset.scale === ExportUI.scale);
+            setSeg(b, isOn);
+        });
+        document.querySelectorAll('.export-custom-mode-btn').forEach(b => setSeg(b, b.dataset.customMode === ExportUI.customMode));
         document.querySelectorAll('.export-bg-btn').forEach(b => setSeg(b, b.dataset.bg === ExportUI.bg));
 
         const isPng = ExportUI.format === 'png';
         document.getElementById('export-png-options').classList.toggle('hidden', !isPng);
         document.getElementById('export-svg-note').classList.toggle('hidden', isPng);
         document.getElementById('export-bg-color-row').classList.toggle('hidden', ExportUI.bg !== 'color');
+        document.getElementById('export-custom-size').classList.toggle('hidden', ExportUI.scaleMode !== 'custom');
+        document.getElementById('export-custom-percent-row').classList.toggle('hidden', ExportUI.customMode !== 'percent');
+        document.getElementById('export-custom-dims-row').classList.toggle('hidden', ExportUI.customMode !== 'size');
 
         // Live output-size readout.
-        const dims = getSvg() ? (() => {
-            const s = getSvg();
-            const vb = (s.getAttribute('viewBox') || '').split(/[ ,]+/).map(Number);
-            const w = parseFloat(s.getAttribute('width'))  || (vb.length === 4 ? vb[2] : 0) || 500;
-            const h = parseFloat(s.getAttribute('height')) || (vb.length === 4 ? vb[3] : 0) || 500;
-            return { w, h };
-        })() : { w: 0, h: 0 };
-        document.getElementById('export-size-label').textContent =
-            `${Math.round(dims.w * ExportUI.scale)} × ${Math.round(dims.h * ExportUI.scale)}`;
+        const dims = getExportBaseDims();
+        const out = resolveExportPngSize(dims);
+        document.getElementById('export-size-label').textContent = `${out.w} × ${out.h}`;
+
+        const pctInput = document.getElementById('export-custom-percent');
+        const widthInput = document.getElementById('export-custom-width');
+        const heightInput = document.getElementById('export-custom-height');
+        pctInput.value = String(ExportUI.customPercent);
+        widthInput.value = ExportUI.customWidth;
+        heightInput.value = ExportUI.customHeight;
     }
 
     function setupExportModal() {
         document.querySelectorAll('.export-fmt-btn').forEach(b =>
             b.addEventListener('click', () => { ExportUI.format = b.dataset.fmt; refreshExportUI(); }));
         document.querySelectorAll('.export-scale-btn').forEach(b =>
-            b.addEventListener('click', () => { ExportUI.scale = +b.dataset.scale; refreshExportUI(); }));
+            b.addEventListener('click', () => {
+                if (b.dataset.scale === 'custom') {
+                    ExportUI.scaleMode = 'custom';
+                } else {
+                    ExportUI.scaleMode = 'preset';
+                    ExportUI.scale = +b.dataset.scale;
+                }
+                refreshExportUI();
+            }));
+        document.querySelectorAll('.export-custom-mode-btn').forEach(b =>
+            b.addEventListener('click', () => { ExportUI.customMode = b.dataset.customMode; refreshExportUI(); }));
         document.querySelectorAll('.export-bg-btn').forEach(b =>
             b.addEventListener('click', () => { ExportUI.bg = b.dataset.bg; refreshExportUI(); }));
+
+        const percentInput = document.getElementById('export-custom-percent');
+        const widthInput = document.getElementById('export-custom-width');
+        const heightInput = document.getElementById('export-custom-height');
+        percentInput.addEventListener('input', (e) => {
+            const v = Number(e.target.value);
+            if (Number.isFinite(v) && v > 0) ExportUI.customPercent = Math.round(v);
+            refreshExportUI();
+        });
+        widthInput.addEventListener('input', (e) => {
+            const raw = e.target.value.trim();
+            ExportUI.customWidth = raw === '' ? '' : String(Math.max(1, Math.round(Number(raw) || 0)));
+            refreshExportUI();
+        });
+        heightInput.addEventListener('input', (e) => {
+            const raw = e.target.value.trim();
+            ExportUI.customHeight = raw === '' ? '' : String(Math.max(1, Math.round(Number(raw) || 0)));
+            refreshExportUI();
+        });
 
         const colorInput = document.getElementById('export-bg-color');
         const colorText  = document.getElementById('export-bg-color-text');
@@ -3756,7 +3855,8 @@
         document.getElementById('export-confirm').addEventListener('click', () => {
             closeExportModal();
             if (ExportUI.format === 'png') {
-                triggerPNGDownload(ExportUI.scale, ExportUI.bg === 'color' ? ExportUI.color : null);
+                const out = resolveExportPngSize(getExportBaseDims());
+                triggerPNGDownload(ExportUI.scale, ExportUI.bg === 'color' ? ExportUI.color : null, out);
             } else {
                 triggerSVGDownload();
             }

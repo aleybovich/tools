@@ -1,5 +1,14 @@
 # Changelog
 
+## v2.2.0
+
+### Improvements
+
+- **Custom PNG export sizing.** PNG export now includes a **Custom** resolution
+  option in addition to 1×/2×/3×/4×. Choose either a percentage of the current
+  drawing size or enter a custom width and height in pixels, with a live output
+  size preview before download.
+
 ## v2.1.1
 
 ### Fixes

@@ -95,11 +95,32 @@
                 <!-- Resolution -->
                 <div>
                     <label class="text-[11px] font-semibold uppercase tracking-wide text-zinc-500">Resolution</label>
-                    <div class="mt-1.5 grid grid-cols-4 gap-2">
+                    <div class="mt-1.5 grid grid-cols-5 gap-2">
                         <button data-scale="1" class="export-scale-btn px-2 py-1.5 text-xs font-semibold rounded-lg border transition">1×</button>
                         <button data-scale="2" class="export-scale-btn px-2 py-1.5 text-xs font-semibold rounded-lg border transition">2×</button>
                         <button data-scale="3" class="export-scale-btn px-2 py-1.5 text-xs font-semibold rounded-lg border transition">3×</button>
                         <button data-scale="4" class="export-scale-btn px-2 py-1.5 text-xs font-semibold rounded-lg border transition">4×</button>
+                        <button data-scale="custom" class="export-scale-btn px-2 py-1.5 text-xs font-semibold rounded-lg border transition">Custom</button>
+                    </div>
+                    <div id="export-custom-size" class="mt-2.5 p-2.5 rounded-lg border border-zinc-800 bg-zinc-950/40 space-y-2.5 hidden">
+                        <div class="grid grid-cols-2 gap-2">
+                            <button data-custom-mode="percent" class="export-custom-mode-btn px-2 py-1.5 text-xs font-semibold rounded-lg border transition">% of current</button>
+                            <button data-custom-mode="size" class="export-custom-mode-btn px-2 py-1.5 text-xs font-semibold rounded-lg border transition">Width / Height</button>
+                        </div>
+                        <div id="export-custom-percent-row" class="hidden">
+                            <label for="export-custom-percent" class="text-[11px] text-zinc-400">Percent</label>
+                            <input id="export-custom-percent" type="number" min="1" step="1" value="100" class="mt-1 w-full bg-zinc-950/80 border border-zinc-800 rounded px-2 py-1.5 text-xs font-mono text-zinc-200 focus:outline-none focus:border-emerald-500" placeholder="100">
+                        </div>
+                        <div id="export-custom-dims-row" class="hidden grid grid-cols-2 gap-2">
+                            <div>
+                                <label for="export-custom-width" class="text-[11px] text-zinc-400">Width (px)</label>
+                                <input id="export-custom-width" type="number" min="1" step="1" class="mt-1 w-full bg-zinc-950/80 border border-zinc-800 rounded px-2 py-1.5 text-xs font-mono text-zinc-200 focus:outline-none focus:border-emerald-500" placeholder="auto">
+                            </div>
+                            <div>
+                                <label for="export-custom-height" class="text-[11px] text-zinc-400">Height (px)</label>
+                                <input id="export-custom-height" type="number" min="1" step="1" class="mt-1 w-full bg-zinc-950/80 border border-zinc-800 rounded px-2 py-1.5 text-xs font-mono text-zinc-200 focus:outline-none focus:border-emerald-500" placeholder="auto">
+                            </div>
+                        </div>
                     </div>
                     <p class="mt-1.5 text-[11px] text-zinc-500">Output size: <span id="export-size-label" class="font-mono text-zinc-300">—</span> px</p>
                 </div>
