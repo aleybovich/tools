@@ -2,7 +2,7 @@
 
 import { clamp } from "../../lib/geometry.js";
 import { groupTextObjectsIntoParagraphs } from "../../lib/paragraphs.js";
-import { canvasFont, drawScaledText, measurePdfText } from "../canvas-text.js";
+import { drawScaledText, sourceCanvasFont, sourceTextWidth } from "../canvas-text.js";
 import { FALLBACK_TEXT_COLOR, NEW_TEXT_COLOR } from "../constants.js";
 import { isRotatedText } from "../object-types.js";
 import { colorDistance, operatorCmyk, operatorGray, operatorRgb, rgbHex } from "../utils/color.js";
@@ -153,7 +153,7 @@ function calibrateTextOpacity(sourceCanvas, object) {
   context.fillStyle = "#ffffff";
   context.fillRect(0, 0, width, height);
   context.fillStyle = object.color || FALLBACK_TEXT_COLOR;
-  context.font = canvasFont(object, object.fontSize);
+  context.font = sourceCanvasFont(object, object.fontSize);
   context.textBaseline = "alphabetic";
   drawScaledText(context, object, object.text, 0, object.baselineOffset || object.fontSize * 0.9);
 
@@ -186,7 +186,7 @@ export async function extractPageText(page, viewport, pageIndex, canvas, fontFac
     const height = Math.max(fontSize * (ascent + descent), 8);
     const font = getFontMetadata(page, item, style, fontFaces);
     const color = paintStyles[itemIndex]?.color || sampleTextColor(canvas, x, y, width, height, FALLBACK_TEXT_COLOR);
-    const naturalWidth = measurePdfText({ ...font, fontSize }, item.str);
+    const naturalWidth = sourceTextWidth({ ...font, fontSize }, item.str);
     const textScaleX = naturalWidth > 0 ? clamp(width / naturalWidth, 0.5, 2) : 1;
 
     const object = {
@@ -231,7 +231,8 @@ export function inferTextAlignments(pageObjects) {
   const textObjects = pageObjects.filter((object) => object.type === "pdfText" && !object.deleted);
 
   for (const object of textObjects) {
-    if (object.restoredFromEditMap) continue;
+    // A paragraph's lines end at a shared margin by nature (most of all when justified); that is not a column of numbers.
+    if (object.restoredFromEditMap || object.paragraphLines?.length > 1) continue;
     const rightEdge = object.sourceX + object.sourceW;
     const peers = textObjects.filter((candidate) => (
       Math.abs(candidate.sourceX + candidate.sourceW - rightEdge) <= 3.5

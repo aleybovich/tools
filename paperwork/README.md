@@ -174,8 +174,10 @@ each of the eight files.
   drawn from the embedded font file where that can be addressed by Unicode,
   otherwise in a substitute as for new letters, and the export says so.
 - **Letter spacing is evened out.** Text is redrawn with the font's natural
-  spacing, scaled to the original line width, so hand-kerned or justified
-  lines can shift by a fraction of a point.
+  spacing and fitted to the original line width: a line that was wider (a
+  justified one) gets the difference between its words, a narrower one is
+  condensed slightly. Individual letters of hand-kerned or justified lines
+  can shift by a fraction of a point.
 - **Scripts outside the bundled fallback** (CJK, Arabic, Hebrew, Indic, ...)
   can only be typed if the PDF's font or an installed font has the letters;
   otherwise they are replaced with `?` and reported. Right-to-left and

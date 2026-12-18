@@ -103,6 +103,18 @@ async function openDocument(bytes) {
   }
 }
 
+/**
+ * Release a document's worker-side resources. PDF.js does this through the
+ * loading task; the document object itself has no method for it.
+ */
+async function destroyDocument(pdfDoc) {
+  try {
+    await pdfDoc?.loadingTask?.destroy();
+  } catch (error) {
+    console.warn("Could not release a PDF document", error);
+  }
+}
+
 /** The glyphs each font of the document has; only used to warn about missing letters, so failure is harmless. */
 async function readFontGlyphs(pdfDoc) {
   try {
@@ -134,7 +146,7 @@ export async function loadPdf(bytes, name) {
     for (let pageIndex = 0; pageIndex < pdfDoc.numPages; pageIndex += 1) {
       const { wrap, pageSize, pageObjects } = await renderAndDetectPage(pdfDoc, pageIndex, editMap, fontFaces);
       if (loadId !== latestLoad) {
-        await pdfDoc.destroy();
+        await destroyDocument(pdfDoc);
         return null;
       }
       wraps.push(wrap);
@@ -144,7 +156,7 @@ export async function loadPdf(bytes, name) {
 
     const fontGlyphs = await readFontGlyphs(pdfDoc);
     if (loadId !== latestLoad) {
-      await pdfDoc.destroy();
+      await destroyDocument(pdfDoc);
       return null;
     }
 
@@ -166,9 +178,9 @@ export async function loadPdf(bytes, name) {
     $("#docName").value = name;
     notify({ document: true, objects: true, selection: true, history: true });
     // Release the previous document's worker-side resources.
-    previousDoc?.destroy();
+    destroyDocument(previousDoc);
   } catch (error) {
-    pdfDoc.destroy();
+    destroyDocument(pdfDoc);
     throw error;
   }
 

@@ -30,6 +30,31 @@ const familyList = (families, object) => (
   `${families.map((family) => `"${family}"`).join(", ")}, ${cssGenericFamily(object)}`
 );
 
+/** The font a text object asks for: the PDF's embedded font face, or the family it names. */
+function ownFont(object) {
+  const families = [...(object.fontCssFamily ? [object.fontCssFamily] : []), object.fontFamily || "Arial"];
+  // Embedded faces already contain the bold glyphs; asking for bold would synthesise extra weight.
+  return { family: familyList(families, object), weight: object.usesEmbeddedFont ? 400 : object.fontWeight || 400 };
+}
+
+const fontShorthand = (object, fontSize, { family, weight }) => (
+  `${object.fontStyle || "normal"} ${weight} ${fontSize}px ${family}`
+);
+
+/**
+ * CSS `font` shorthand for text exactly as the source PDF shows it: always
+ * in its own font. Detection measures with this while a PDF is being opened,
+ * before anything is known about what the export can draw.
+ */
+export const sourceCanvasFont = (object, fontSize) => fontShorthand(object, fontSize, ownFont(object));
+
+/** Width in editor pixels of source text in its own font, before any horizontal scaling. */
+export function sourceTextWidth(object, text) {
+  const context = getMeasuringContext();
+  context.font = sourceCanvasFont(object, object.fontSize);
+  return context.measureText(text).width;
+}
+
 /**
  * The CSS `font-family` list and weight to show a text object in.
  *
@@ -43,11 +68,7 @@ const familyList = (families, object) => (
 export function previewFont(object) {
   const source = fontSource(object, state.fontGlyphs);
   const text = String(object.text ?? "");
-  if (source !== "other" && !missingFontCharacters(object, state.fontGlyphs).length) {
-    const families = [...(object.fontCssFamily ? [object.fontCssFamily] : []), object.fontFamily || "Arial"];
-    // Embedded faces already contain the bold glyphs; asking for bold would synthesise extra weight.
-    return { family: familyList(families, object), weight: object.usesEmbeddedFont ? 400 : object.fontWeight || 400 };
-  }
+  if (source !== "other" && !missingFontCharacters(object, state.fontGlyphs).length) return ownFont(object);
   const substitute = substituteFontFamily(object, { bundled: !fitsStandardFontEncoding(text) });
   const families = [...(substitute ? [substitute] : []), ...STANDARD_CSS_FAMILIES[genericFontFamily(object)]];
   return { family: familyList(families, object), weight: object.fontWeight || 400 };
@@ -55,8 +76,7 @@ export function previewFont(object) {
 
 /** CSS `font` shorthand for a text object. */
 export function canvasFont(object, fontSize) {
-  const { family, weight } = previewFont(object);
-  return `${object.fontStyle || "normal"} ${weight} ${fontSize}px ${family}`;
+  return fontShorthand(object, fontSize, previewFont(object));
 }
 
 /** Width in editor pixels of one line of text in the object's font, before its horizontal scaling. */

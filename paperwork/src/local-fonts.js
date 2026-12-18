@@ -35,7 +35,7 @@ export function findLocalFont(fonts, { name, bold, italic }) {
   const sameStyle = fonts.filter((font) => isBoldStyle(font.style) === bold && isItalicStyle(font.style) === italic);
   return sameStyle.find((font) => normalizedFontKey(font.postscriptName) === key)
     ?? sameStyle.find((font) => normalizedFontKey(font.fullName) === key)
-    ?? sameStyle.find((font) => Boolean(family) && normalizedFontKey(font.family) === family)
+    ?? sameStyle.find((font) => Boolean(family) && familyKey(font.family) === family)
     ?? fonts.find((font) => normalizedFontKey(font.postscriptName) === key)
     ?? null;
 }

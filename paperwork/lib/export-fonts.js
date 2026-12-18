@@ -24,6 +24,7 @@
  */
 
 import { cleanPdfFontName, genericFontFamily, installedFontName, isStandardFontName, normalizedFontKey } from "./fonts.js";
+import { createTextPainter, wordGapUnits } from "./pdf-text.js";
 import { createSourceGlyphFont, decodedFontName, fontIdentityKey } from "./source-fonts.js";
 
 const REPLACEMENT_CHARACTER = "?";
@@ -162,8 +163,13 @@ const charactersWithout = (supports) => (text) => (
  * spaces become ordinary spaces and invisible characters are left out;
  * `hasCharacter` tells which characters the font has.
  */
-function pdfLibFont(font, kind, hasCharacter) {
+function pdfLibFont(font, kind, hasCharacter, paintText) {
   const hasSpace = hasCharacter(" ");
+  const fontKeyByPage = new WeakMap();
+  const fontKeyFor = (pdfPage) => {
+    if (!fontKeyByPage.has(pdfPage)) fontKeyByPage.set(pdfPage, pdfPage.node.newFontDictionary(font.name, font.ref));
+    return fontKeyByPage.get(pdfPage);
+  };
   const drawable = (text) => {
     let result = "";
     for (const character of text) {
@@ -176,7 +182,28 @@ function pdfLibFont(font, kind, hasCharacter) {
     name: font.name,
     kind,
     widthOfTextAtSize: (text, size) => font.widthOfTextAtSize(drawable(text), size),
-    drawText: (pdfPage, text, options) => pdfPage.drawText(drawable(text), { ...options, font }),
+    /**
+     * Draw one line of text with its baseline starting at (`x`, `y`).
+     * `wordSpacing` widens every space by that many points.
+     */
+    drawText(pdfPage, text, { x = 0, y = 0, size, color, opacity = 1, wordSpacing = 0 }) {
+      const line = drawable(text);
+      if (!line) return;
+      const wordGap = wordGapUnits(wordSpacing, size);
+      const pieces = [];
+      if (wordGap) {
+        // Each word goes out with the space after it, followed by the extra gap.
+        const words = line.split(" ");
+        words.forEach((word, index) => {
+          const last = index === words.length - 1;
+          if (word || !last) pieces.push(font.encodeText(last ? word : `${word} `));
+          if (!last) pieces.push(wordGap);
+        });
+      } else {
+        pieces.push(font.encodeText(line));
+      }
+      paintText(pdfPage, { fontKey: fontKeyFor(pdfPage), pieces, x, y, size, color, opacity });
+    },
   };
 }
 
@@ -206,6 +233,7 @@ export function createExportFontResolver({
   onWarning = null,
 }) {
   const { dictionaries, programs } = sourceFonts;
+  const paintText = createTextPainter(output, PDFLib);
   const programKeys = [...programs.keys()];
   /** Cache key -> Promise<candidate | null>; a candidate is `{ kind, unsupportedCharacters(text), use() }`. */
   const candidates = new Map();
@@ -254,7 +282,7 @@ export function createExportFontResolver({
       unsupportedCharacters: charactersWithout(supports),
       use: () => (embedded ??= output
         .embedFont(bytes, { subset: false, features: NO_GLYPH_SUBSTITUTION })
-        .then((font) => pdfLibFont(font, kind, hasCharacter))),
+        .then((font) => pdfLibFont(font, kind, hasCharacter, paintText))),
     };
   };
 
@@ -269,7 +297,7 @@ export function createExportFontResolver({
         return false;
       }
     });
-    const exportFont = pdfLibFont(font, "standard", supports);
+    const exportFont = pdfLibFont(font, "standard", supports, paintText);
     return { kind: "standard", unsupportedCharacters: charactersWithout(supports), use: async () => exportFont };
   };
 

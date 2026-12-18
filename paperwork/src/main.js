@@ -52,12 +52,27 @@ onSubstituteFontLoaded((family) => {
 
 const isPdfFile = (file) => file.type === "application/pdf" || /\.pdf$/i.test(file.name);
 
-/** An export reads the open document for a while; another one must not replace it meanwhile. */
+/**
+ * An export reads the open document for a while, so another one must not
+ * replace it meanwhile: no document is opened during an export, and none is
+ * exported while one is still being opened.
+ */
 let exporting = false;
+let documentsOpening = 0;
 
 function refuseWhileExporting() {
   if (exporting) toast("Wait for the export to finish before opening another document");
   return exporting;
+}
+
+/** Run `open` (a function opening a document) with exporting held off until it is done. */
+async function whileOpening(open) {
+  documentsOpening += 1;
+  try {
+    return await open();
+  } finally {
+    documentsOpening -= 1;
+  }
 }
 
 async function openPdfFile(file) {
@@ -65,7 +80,7 @@ async function openPdfFile(file) {
   toast("Opening PDF...");
   try {
     const bytes = new Uint8Array(await file.arrayBuffer());
-    const loaded = await loadPdf(bytes, file.name.replace(/\.pdf$/i, ""));
+    const loaded = await whileOpening(() => loadPdf(bytes, file.name.replace(/\.pdf$/i, "")));
     if (!loaded) return;
     const rasterNote = loaded.flattenedRegionCount
       ? ` (${loaded.flattenedRegionCount} recovered from flattened page pixels)`
@@ -81,7 +96,7 @@ async function openProjectFile(file) {
   if (refuseWhileExporting()) return;
   toast("Opening project...");
   try {
-    await openProject(file);
+    await whileOpening(() => openProject(file));
     toast("Project reopened");
   } catch (error) {
     console.error(error);
@@ -107,6 +122,10 @@ function onSaveProject() {
 
 async function onExport() {
   if (!state.pdfBytes || exporting) return;
+  if (documentsOpening) {
+    toast("Wait for the document to finish opening before exporting");
+    return;
+  }
   const button = $("#exportBtn");
   toast("Building sanitized editable PDF...");
   button.disabled = true;

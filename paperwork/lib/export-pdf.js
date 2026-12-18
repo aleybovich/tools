@@ -8,7 +8,7 @@ import { createExportFontResolver } from "./export-fonts.js";
 import { clamp, rectangleOverlap } from "./geometry.js";
 import { applyRowCollapse } from "./row-collapse.js";
 import { collectSourceGlyphs, readSourceFonts } from "./source-fonts.js";
-import { isMultilineTextObject, layoutWrappedText, PLAIN_TEXT_LAYOUT } from "./text-layout.js";
+import { isMultilineTextObject, layoutWrappedText, PLAIN_TEXT_LAYOUT, wrapTextLines } from "./text-layout.js";
 
 /** Resolution of the rasterised page backgrounds, relative to 72 dpi. */
 const BACKGROUND_SCALE = 2;
@@ -31,6 +31,10 @@ const LINE_FIT_TOLERANCE = 1.01;
 /** Limits of the horizontal scaling that fits a line to the width it had in the source or the editor. */
 const MINIMUM_LINE_SCALE = 0.5;
 const MAXIMUM_LINE_SCALE = 2;
+/** Most extra space, as a multiple of the font size, a word gap takes on before the letters are stretched. */
+const MAXIMUM_EXTRA_WORD_GAP = 1.5;
+/** Line pitch of wrapped table-cell text, as a multiple of the font size. */
+const TABLE_LINE_HEIGHT = 1.16;
 
 const OPAQUE_TYPES = ["whiteout", "image", "table"];
 const IMPORTED_GRAPHIC_TYPES = ["pdfImage", "pdfGraphic"];
@@ -110,28 +114,52 @@ function drawTextLine(pdfPage, PDFLib, line, { font, matrix, invisible, y, ...te
 }
 
 /**
- * How wide each line of matched text has to come out, in editor pixels.
+ * Where each line of matched text has to end up, in editor pixels: its
+ * `width` and, for lines that have not moved, the `x` and `baseline` they
+ * have in the source.
  *
  * `textScaleX` cannot simply be applied to the export font: it relates the
  * line's width to the font the *editor* measured it in, which is often a
  * different font with different letter widths. So the width itself is the
- * target: the one the line has in the source where the line is untouched,
- * otherwise the one the editor shows (`measureEditorText` gives the unscaled
- * width of a line in the editor's font). Returns null for a line whose width
- * is not known; that line falls back to `textScaleX`.
+ * target. Untouched text takes it from the source. Text that was edited,
+ * moved, or restyled takes the width the editor shows (`measureEditorText`
+ * gives the unscaled width of a line in the editor's font). An entry is null
+ * where the width is not known; that line falls back to `textScaleX`.
  */
-function targetLineWidths(object, lines, { multiline, scaleX, measureEditorText }) {
-  if (!multiline && lines.length === 1 && object.type === "pdfText" && !object.modified && object.sourceW > 0) {
-    return [object.sourceW];
+function lineTargets(object, lines, { multiline, scaleX, measureEditorText }) {
+  if (object.type === "pdfText" && !object.modified) {
+    if (!multiline && lines.length === 1 && object.sourceW > 0) return [{ width: object.sourceW }];
+    const sourceLines = (object.paragraphLines || []).filter((line) => String(line?.text || "").trim());
+    const keepsSourceLines = sourceLines.length === lines.length
+      && sourceLines.every((line, index) => String(line.text).trim() === lines[index] && line.w > 0);
+    if (keepsSourceLines) {
+      return sourceLines.map((line) => ({
+        width: line.w,
+        ...(Number.isFinite(line.x) && Number.isFinite(line.baseline) ? { x: line.x, baseline: line.baseline } : {}),
+      }));
+    }
   }
-  const sourceLines = (object.paragraphLines || []).filter((line) => String(line?.text || "").trim());
-  const keepsSourceLines = sourceLines.length === lines.length
-    && sourceLines.every((line, index) => String(line.text).trim() === lines[index] && line.w > 0);
-  if (keepsSourceLines) return sourceLines.map((line) => line.w);
   return lines.map((line) => {
     const width = measureEditorText ? measureEditorText(object, line) * scaleX : NaN;
-    return width > 0 ? width : null;
+    return width > 0 ? { width } : null;
   });
+}
+
+/**
+ * Fit a line of natural width `naturalWidth` (points) to `wantedWidth`.
+ * A line that has to grow does so between its words first, like the
+ * justified line it most likely was; stretching the letters instead would
+ * visibly fatten them. Only a line without spaces, a line that has to
+ * shrink, or what the word gaps cannot take is scaled.
+ */
+function fitLine(line, naturalWidth, wantedWidth, fontSize) {
+  const gaps = line.split(" ").length - 1;
+  let wordSpacing = 0;
+  if (wantedWidth > naturalWidth && gaps > 0) {
+    wordSpacing = Math.min((wantedWidth - naturalWidth) / gaps, MAXIMUM_EXTRA_WORD_GAP * fontSize);
+  }
+  const spacedWidth = naturalWidth + wordSpacing * gaps;
+  return { wordSpacing, scaleX: clamp(wantedWidth / spacedWidth, MINIMUM_LINE_SCALE, MAXIMUM_LINE_SCALE), gaps };
 }
 
 async function drawPdfTextObject(pdfPage, object, scale, resolveFont, PDFLib, measureEditorText) {
@@ -162,7 +190,7 @@ async function drawPdfTextObject(pdfPage, object, scale, resolveFont, PDFLib, me
       (value) => font.widthOfTextAtSize(value, fontSize),
     );
   }
-  const targetWidths = matched ? targetLineWidths(object, lines, { multiline, scaleX, measureEditorText }) : [];
+  const targets = matched ? lineTargets(object, lines, { multiline, scaleX, measureEditorText }) : [];
 
   const textOptions = {
     size: fontSize,
@@ -180,11 +208,16 @@ async function drawPdfTextObject(pdfPage, object, scale, resolveFont, PDFLib, me
   for (const [index, line] of lines.entries()) {
     if (!line) continue;
     const naturalWidth = font.widthOfTextAtSize(line, fontSize);
+    const target = targets[index];
     let lineScaleX = scaleX;
-    if (targetWidths[index] && naturalWidth > 0) {
-      lineScaleX = clamp(targetWidths[index] * scale / naturalWidth, MINIMUM_LINE_SCALE, MAXIMUM_LINE_SCALE);
+    let wordSpacing = 0;
+    let measured = naturalWidth * scaleX;
+    if (target && naturalWidth > 0) {
+      const fit = fitLine(line, naturalWidth, target.width * scale, fontSize);
+      lineScaleX = fit.scaleX;
+      wordSpacing = fit.wordSpacing;
+      measured = (naturalWidth + wordSpacing * fit.gaps) * lineScaleX;
     }
-    let measured = naturalWidth * lineScaleX;
     if (!wraps && measured > availableWidth * LINE_FIT_TOLERANCE) {
       const condensing = Math.max(MINIMUM_LINE_CONDENSING, availableWidth / measured);
       lineScaleX *= condensing;
@@ -198,6 +231,7 @@ async function drawPdfTextObject(pdfPage, object, scale, resolveFont, PDFLib, me
       const sin = Math.sin(angle);
       drawTextLine(pdfPage, PDFLib, line, {
         ...textOptions,
+        wordSpacing,
         matrix: [cos * lineScaleX, sin * lineScaleX, -sin, cos, object.x * scale, firstBaseline],
         y: -index * lineHeight,
       });
@@ -205,13 +239,17 @@ async function drawPdfTextObject(pdfPage, object, scale, resolveFont, PDFLib, me
     }
 
     let x = object.x * scale + padding;
-    if (object.align === "center") x = object.x * scale + (object.w * scale - measured) / 2;
-    if (object.align === "right") x = (object.x + object.w) * scale - measured - padding;
-    drawTextLine(pdfPage, PDFLib, line, {
-      ...textOptions,
-      matrix: [lineScaleX, 0, 0, 1, x, 0],
-      y: firstBaseline - index * lineHeight,
-    });
+    let y = firstBaseline - index * lineHeight;
+    if (target?.x !== undefined) {
+      // A line of an untouched paragraph goes exactly where the source has it.
+      x = target.x * scale;
+      y = pageHeight - target.baseline * scale;
+    } else if (object.align === "center") {
+      x = object.x * scale + (object.w * scale - measured) / 2;
+    } else if (object.align === "right") {
+      x = (object.x + object.w) * scale - measured - padding;
+    }
+    drawTextLine(pdfPage, PDFLib, line, { ...textOptions, wordSpacing, matrix: [lineScaleX, 0, 0, 1, x, 0], y });
   }
 }
 
@@ -278,12 +316,19 @@ async function drawPdfTableObject(pdfPage, object, scale, resolveFont, PDFLib) {
       // The first row is the header and is set in bold.
       const style = { fontFamily: "Helvetica", fontWeight: rowIndex === 0 ? 700 : 400 };
       const { font, text } = await resolveFont(style, cellText);
-      font.drawText(pdfPage, text, {
-        x: x + columnIndex * columnWidth + 4 * scale,
-        y: y + height - (rowIndex + 1) * rowHeight + (rowHeight - fontSize) / 2 + fontSize * 0.15,
-        size: fontSize,
-        color: PDFLib.rgb(0.08, 0.1, 0.15),
-        maxWidth: Math.max(1, columnWidth - 8 * scale),
+      const cellLines = wrapTextLines(
+        text,
+        Math.max(1, columnWidth - 8 * scale),
+        (value) => font.widthOfTextAtSize(value, fontSize),
+      );
+      const firstLineY = y + height - (rowIndex + 1) * rowHeight + (rowHeight - fontSize) / 2 + fontSize * 0.15;
+      cellLines.forEach((cellLine, lineIndex) => {
+        font.drawText(pdfPage, cellLine, {
+          x: x + columnIndex * columnWidth + 4 * scale,
+          y: firstLineY - lineIndex * fontSize * TABLE_LINE_HEIGHT,
+          size: fontSize,
+          color: PDFLib.rgb(0.08, 0.1, 0.15),
+        });
       });
     }
   }

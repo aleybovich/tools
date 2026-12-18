@@ -8,7 +8,12 @@ import {
   isStandardFontName,
   normalizedFontKey,
 } from "../lib/fonts.js";
-import { createGlyphMatcher, createSourceGlyphFont, fontIdentityKey } from "../lib/source-fonts.js";
+import {
+  collectSourceGlyphs,
+  createGlyphMatcher,
+  createSourceGlyphFont,
+  fontIdentityKey,
+} from "../lib/source-fonts.js";
 import { findLocalFont } from "../src/local-fonts.js";
 import { installedFontNames } from "../src/preview-fonts.js";
 
@@ -145,6 +150,9 @@ test("installed fonts are matched by PostScript name, full name, then family and
   assert.equal(find("Arial-Black", true), "Arial-Black");
   // ...but a styled match is preferred over the bare PostScript name.
   assert.equal(find("ArialMT", true), "Arial-BoldMT");
+  // A family whose name contains a style word is still found in other styles.
+  assert.equal(find("Times New Roman", true), "TimesNewRomanPS-BoldMT");
+  assert.equal(find("Times New Roman", false, true), "TimesNewRomanPS-ItalicMT");
   assert.equal(find("Calibri"), null);
   assert.equal(find(""), null);
 });
@@ -209,4 +217,50 @@ test("invisible characters and odd spaces need no glyph in a source font", () =>
   const page = fakePage();
   font.drawText(page, "a\u200ba\u2009a", { size: 10, color: "black" });
   assert.deepEqual(page.operators.find((operator) => operator.name === "TJ").args, [["<4141>", -260, "<41>"]]);
+});
+
+/** A PDF.js document proxy with one page that shows `glyphs` in one font. */
+function fakePdfJsDocument(fontName, glyphs) {
+  const OPS = { save: 1, restore: 2, setFont: 3, showText: 4, paintFormXObjectBegin: 5, paintFormXObjectEnd: 6, beginGroup: 7, endGroup: 8 };
+  const page = {
+    commonObjs: { get: () => ({ name: fontName }) },
+    getOperatorList: async () => ({ fnArray: [OPS.setFont, OPS.showText], argsArray: [["f1", 12], [glyphs]] }),
+  };
+  return { pdfjsLib: { OPS }, document: { numPages: 1, getPage: async () => page } };
+}
+
+test("only spellings that text extraction produces lead back to a glyph", async () => {
+  const glyph = (unicode, originalCharCode) => ({ unicode, originalCharCode, width: 500 });
+  const { pdfjsLib, document } = fakePdfJsDocument("ABCDEF+Serif", [
+    glyph("№", 1), glyph("o", 2), glyph("k", 3), glyph("ﬁ", 4), glyph("²", 5), glyph("…", 6), glyph("™", 7), glyph("µ", 8),
+  ]);
+  const table = (await collectSourceGlyphs(document, pdfjsLib)).get("abcdef+serif");
+  // PDF.js spells out the ligature and the micro sign, and nothing else here.
+  assert.deepEqual([...table.compatibility.keys()], ["fi", "μ"]);
+
+  const match = createGlyphMatcher(table);
+  const missingIn = (text) => {
+    const missing = [];
+    match(text, (character) => missing.push(character));
+    return missing;
+  };
+  // No plain "N", "2", "." or "T" in this font: the lookalike glyphs must not stand in for them.
+  assert.deepEqual(missingIn("Nok"), ["N"]);
+  assert.deepEqual(missingIn("25"), ["2", "5"]);
+  assert.deepEqual(missingIn("..."), [".", ".", "."]);
+  assert.deepEqual(missingIn("TM"), ["T", "M"]);
+  assert.deepEqual(missingIn("№ok fi μ"), []);
+});
+
+test("a source font widens the gaps between words on request", () => {
+  const withSpace = sourceFont({ a: { code: 65, width: 500 }, " ": { code: 32, width: 250 } }).font;
+  const page = fakePage();
+  withSpace.drawText(page, "a a", { size: 10, color: "black", wordSpacing: 2 });
+  // The font's own space stays in the text, followed by 2pt = 200 thousandths at size 10.
+  assert.deepEqual(page.operators.find((operator) => operator.name === "TJ").args, [["<4120>", -200, "<41>"]]);
+
+  const withoutSpace = sourceFont({ a: { code: 65, width: 500 } }).font;
+  const other = fakePage();
+  withoutSpace.drawText(other, "a a", { size: 10, color: "black", wordSpacing: 2 });
+  assert.deepEqual(other.operators.find((operator) => operator.name === "TJ").args, [["<41>", -460, "<41>"]]);
 });

@@ -53,7 +53,8 @@ async function exportAndExtract(text) {
   for (const [, glyph, characters] of contents.find((content) => content.includes("begincmap")).matchAll(/^<([0-9A-F]{4})> <([0-9A-F]*)>/gim)) {
     characterMap.set(glyph.toUpperCase(), characters ? hexToText(characters) : "");
   }
-  const [, glyphs] = contents.find((content) => content.includes(" Tj")).match(/<([0-9A-F]+)> Tj/i);
+  const [, shown] = contents.find((content) => content.includes(" TJ")).match(/\[(.*)\] TJ/);
+  const glyphs = [...shown.matchAll(/<([0-9A-F]+)>/gi)].map(([, hex]) => hex).join("");
   return glyphs.match(/.{4}/g).map((glyph) => characterMap.get(glyph.toUpperCase())).join("");
 }
 
@@ -116,4 +117,23 @@ test("every change of typeface is reported, a standard font standing in for itse
     { from: "Times-Roman", to: "NotoSans-Regular" },
     { from: "FreeSerif", to: "Times-Roman" },
   ]);
+});
+
+test("word spacing is written as gaps after the spaces, in every kind of font", async () => {
+  const { output, resolveFont } = await resolverWith();
+  const page = output.addPage([300, 100]);
+  const draw = async (object, text, options = {}) => {
+    const { font } = await resolveFont(object, text);
+    font.drawText(page, text, { x: 10, y: 50, size: 10, color: PDFLib.rgb(0, 0, 0), ...options });
+    return font.kind;
+  };
+  assert.equal(await draw({ type: "text", fontFamily: "Helvetica" }, "one two three", { wordSpacing: 2 }), "standard");
+  assert.equal(await draw({ type: "text", fontFamily: "Helvetica" }, "раз два", { wordSpacing: 1.5 }), "fallback");
+  assert.equal(await draw({ type: "text", fontFamily: "Helvetica" }, "no extra gap"), "standard");
+
+  const saved = await PDFLib.PDFDocument.load(await output.save({ useObjectStreams: false }));
+  const shown = [...streamContents(saved).find((content) => content.includes(" TJ")).matchAll(/\[(.*)\] TJ/g)]
+    .map(([, operands]) => operands.replace(/<[0-9A-F]+>/gi, "<>").trim());
+  // 2pt at size 10 is 200 thousandths; TJ numbers are written negated.
+  assert.deepEqual(shown, ["<> -200 <> -200 <>", "<> -150 <>", "<>"]);
 });

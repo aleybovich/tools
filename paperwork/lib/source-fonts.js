@@ -17,6 +17,7 @@
  */
 
 import { normalizedFontKey } from "./fonts.js";
+import { createTextPainter, wordGapUnits } from "./pdf-text.js";
 
 /** Advance, in 1/1000 em, for a space in a font that never painted one. */
 const DEFAULT_SPACE_ADVANCE = 260;
@@ -37,6 +38,24 @@ const isWhitespace = (character) => /\s/u.test(character);
 const isInvisible = (character) => /\p{Cf}/u.test(character);
 
 /**
+ * The characters PDF.js spells out when it extracts text (ligatures and other
+ * presentation forms, the micro and ohm signs, odd spaces), copied from its
+ * `normalizeUnicode`. Text read from the PDF contains the spelled-out form,
+ * which therefore has to lead back to the glyph.
+ */
+const SPELLED_OUT_BY_PDFJS = new RegExp(
+  "([\\u00a0\\u00b5\\u037e\\u0eb3\\u2000-\\u200a\\u202f\\u2126\\ufb00-\\ufb04\\ufb06\\ufb20-\\ufb36\\ufb38-\\ufb3c\\ufb3e"
+  + "\\ufb40\\ufb41\\ufb43\\ufb44\\ufb46-\\ufba1\\ufba4-\\ufba9\\ufbae-\\ufbb1\\ufbd3-\\ufbdc\\ufbde-\\ufbe7\\ufbea-\\ufbf8"
+  + "\\ufbfc\\ufbfd\\ufc00-\\ufc5d\\ufc64-\\ufcf1\\ufcf5-\\ufd3d\\ufd88\\ufdf4\\ufdfa\\ufdfb\\ufe71\\ufe77\\ufe79\\ufe7b\\ufe7d]+)"
+  + "|(\\ufb05+)",
+  "gu",
+);
+
+const spellingInExtractedText = (unicode) => unicode.replaceAll(SPELLED_OUT_BY_PDFJS, (match, compatible) => (
+  compatible ? compatible.normalize("NFKC") : match.replaceAll("\ufb05", "\u017ft")
+));
+
+/**
  * Create the function that splits text into the glyphs of one font, as
  * recorded by `collectSourceGlyphs`.
  *
@@ -45,10 +64,11 @@ const isInvisible = (character) => /\p{Cf}/u.test(character);
  * Invisible format characters without a glyph are left out, and `onMissing`
  * is called with every other character that cannot be drawn.
  *
- * A glyph's own spelling always wins. Compatibility spellings (the "fi" that
- * text extraction reports for an "ﬁ" ligature glyph) are only a fallback for
- * text nothing else matches: used freely, "№", whose compatibility spelling
- * is "No", would take over every "No" in the font.
+ * A glyph's own spelling always wins. `compatibility` holds the spellings
+ * text extraction reports instead ("fi" for an "ﬁ" ligature glyph) and is
+ * only a fallback for text nothing else matches. It must not hold other
+ * compatibility spellings: "№" spells out as "No" and would take over the
+ * "No" of "Nokia" wherever the font lacks a plain "N".
  */
 export function createGlyphMatcher({ glyphs, compatibility = new Map() }, maximumCode = Infinity) {
   const lengthsOf = (map) => [...new Set([...map.keys()].map((key) => key.length))].sort((first, second) => second - first);
@@ -160,8 +180,8 @@ export async function collectSourceGlyphs(pdfDocumentProxy, pdfjsLib) {
       if (spelling && !table.glyphs.has(spelling)) table.glyphs.set(spelling, entry);
     }
     // Extracted text spells ligatures and similar glyphs out; see `createGlyphMatcher`.
-    const spelledOut = unicode.normalize("NFKC");
-    if (spelledOut && spelledOut !== unicode && spelledOut !== composed && !table.compatibility.has(spelledOut)) {
+    const spelledOut = spellingInExtractedText(unicode);
+    if (spelledOut !== unicode && spelledOut !== composed && !table.compatibility.has(spelledOut)) {
       table.compatibility.set(spelledOut, entry);
     }
   };
@@ -324,12 +344,14 @@ export function readSourceFonts(sourcePdf, PDFLib) {
  * @param {string} options.name
  */
 export function createSourceGlyphFont({ output, PDFLib, copier, dictionary, bytesPerCode, glyphs, compatibility, name }) {
-  const layout = createGlyphMatcher({ glyphs, compatibility }, 256 ** bytesPerCode);
+  const maximumCode = 256 ** bytesPerCode;
+  const layout = createGlyphMatcher({ glyphs, compatibility }, maximumCode);
   const spaceAdvance = glyphs.get(" ")?.width || DEFAULT_SPACE_ADVANCE;
+  const spaceGlyph = glyphs.get(" ");
+  const paintText = createTextPainter(output, PDFLib);
   /** The copied dictionary; created on first use so unused fonts are not carried over. */
   let reference = null;
   const fontKeyByPage = new WeakMap();
-  const opacityKeysByPage = new WeakMap();
 
   const fontKeyFor = (pdfPage) => {
     if (!fontKeyByPage.has(pdfPage)) {
@@ -337,16 +359,6 @@ export function createSourceGlyphFont({ output, PDFLib, copier, dictionary, byte
       fontKeyByPage.set(pdfPage, pdfPage.node.newFontDictionary("SourceFont", reference));
     }
     return fontKeyByPage.get(pdfPage);
-  };
-
-  const opacityKeyFor = (pdfPage, opacity) => {
-    if (!opacityKeysByPage.has(pdfPage)) opacityKeysByPage.set(pdfPage, new Map());
-    const keys = opacityKeysByPage.get(pdfPage);
-    if (!keys.has(opacity)) {
-      const state = output.context.obj({ Type: "ExtGState", ca: opacity, CA: opacity });
-      keys.set(opacity, pdfPage.node.newExtGState("GS", state));
-    }
-    return keys.get(opacity);
   };
 
   return {
@@ -365,38 +377,42 @@ export function createSourceGlyphFont({ output, PDFLib, copier, dictionary, byte
       return units * size / 1000;
     },
 
-    /** Draw one line of text with its baseline starting at (`x`, `y`). */
-    drawText(pdfPage, text, { x = 0, y = 0, size, color, opacity = 1 }) {
-      const { PDFHexString, PDFNumber, PDFOperator, PDFOperatorNames } = PDFLib;
-      // One array for the TJ operator: strings of character codes, and numbers for gaps.
+    /**
+     * Draw one line of text with its baseline starting at (`x`, `y`).
+     * `wordSpacing` widens every space by that many points.
+     */
+    drawText(pdfPage, text, { x = 0, y = 0, size, color, opacity = 1, wordSpacing = 0 }) {
+      const { PDFHexString } = PDFLib;
+      const wordGap = wordGapUnits(wordSpacing, size);
       const pieces = [];
       let codes = "";
       const flush = () => {
         if (codes) pieces.push(PDFHexString.of(codes));
         codes = "";
       };
-      for (const glyph of layout(text)) {
-        if (glyph) {
-          codes += glyph.code.toString(16).padStart(bytesPerCode * 2, "0");
-        } else {
-          flush();
-          pieces.push(PDFNumber.of(-spaceAdvance));
-        }
-      }
-      flush();
-      if (!pieces.length) return;
+      const addCode = (glyph) => { codes += glyph.code.toString(16).padStart(bytesPerCode * 2, "0"); };
+      const addGap = (units) => {
+        flush();
+        pieces.push(units);
+      };
 
-      const operators = [];
-      if (opacity < 1) operators.push(PDFLib.setGraphicsState(opacityKeyFor(pdfPage, opacity)));
-      operators.push(
-        PDFLib.beginText(),
-        PDFLib.setFillingColor(color),
-        PDFLib.setFontAndSize(fontKeyFor(pdfPage), size),
-        PDFLib.moveText(x, y),
-        PDFOperator.of(PDFOperatorNames.ShowTextAdjusted, [output.context.obj(pieces)]),
-        PDFLib.endText(),
-      );
-      pdfPage.pushOperators(...operators);
+      const words = text.split(" ");
+      words.forEach((word, index) => {
+        for (const glyph of layout(word)) {
+          if (glyph) addCode(glyph);
+          else addGap(spaceAdvance);
+        }
+        if (index === words.length - 1) return;
+        // The space between two words: the font's own space if it has one, with any extra after it.
+        if (spaceGlyph && spaceGlyph.code < maximumCode) {
+          addCode(spaceGlyph);
+          if (wordGap) addGap(wordGap);
+        } else {
+          addGap(spaceAdvance + wordGap);
+        }
+      });
+      flush();
+      paintText(pdfPage, { fontKey: fontKeyFor(pdfPage), pieces, x, y, size, color, opacity });
     },
   };
 }
