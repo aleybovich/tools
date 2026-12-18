@@ -1,0 +1,156 @@
+import assert from "node:assert/strict";
+import { test } from "node:test";
+
+import {
+  clamp,
+  collectVisibleTextObjects,
+  groupTextObjectsIntoParagraphs,
+  isCoveredByLaterOpaqueObject,
+  isMultilineTextObject,
+  layoutWrappedText,
+  normalizedFontKey,
+  overlapWidth,
+  rectangleOverlap,
+  sourceBounds,
+  wrapTextLines,
+} from "../lib/pdf-edit-core.js";
+
+/** A monospace "font": every character is 10 units wide. */
+const measure = (text) => text.length * 10;
+
+const textRun = (text, y, overrides = {}) => ({
+  type: "pdfText",
+  page: 0,
+  x: 50,
+  y,
+  w: measure(text),
+  h: 14,
+  text,
+  fontSize: 12,
+  fontFamily: "Helvetica",
+  fontWeight: 400,
+  color: "#000000",
+  baselineOffset: 11,
+  ...overrides,
+});
+
+test("geometry helpers", () => {
+  assert.equal(clamp(5, 0, 3), 3);
+  assert.equal(clamp(-1, 0, 3), 0);
+  assert.equal(overlapWidth(0, 10, 5, 20), 5);
+  assert.equal(overlapWidth(0, 10, 10, 20), 0);
+  assert.equal(rectangleOverlap({ x: 0, y: 0, w: 10, h: 10 }, { x: 5, y: 5, w: 10, h: 10 }), 25);
+  assert.equal(rectangleOverlap({ x: 0, y: 0, w: 10, h: 10 }, { x: 20, y: 0, w: 5, h: 5 }), 0);
+  assert.deepEqual(sourceBounds({ x: 1, y: 2, w: 3, h: 4 }), { x: 1, y: 2, w: 3, h: 4 });
+  assert.deepEqual(
+    sourceBounds({ x: 1, y: 2, w: 3, h: 4, sourceX: 9, sourceY: 8, sourceW: 7, sourceH: 6 }),
+    { x: 9, y: 8, w: 7, h: 6 },
+  );
+});
+
+test("font keys ignore subset prefixes and punctuation", () => {
+  assert.equal(normalizedFontKey("ABCDEF+Liberation-Sans"), normalizedFontKey("LiberationSans"));
+});
+
+test("wrapTextLines wraps on words and keeps explicit breaks", () => {
+  assert.deepEqual(wrapTextLines("aaa bbb ccc", 70, measure), ["aaa bbb", "ccc"]);
+  assert.deepEqual(wrapTextLines("aaa\n\nbbb", 70, measure), ["aaa", "", "bbb"]);
+});
+
+test("wrapTextLines splits a word only when it cannot fit on a line", () => {
+  assert.deepEqual(wrapTextLines("abcdefghij", 40, measure), ["abcd", "efgh", "ij"]);
+  assert.deepEqual(wrapTextLines("ab abcdefgh", 40, measure), ["ab", "abcd", "efgh"]);
+});
+
+test("isMultilineTextObject", () => {
+  assert.equal(isMultilineTextObject({ text: "one line" }), false);
+  assert.equal(isMultilineTextObject({ text: "two\nlines" }), true);
+  assert.equal(isMultilineTextObject({ text: "x", multiline: true }), true);
+  assert.equal(isMultilineTextObject(null), false);
+});
+
+test("adjacent prose lines are merged into one paragraph", () => {
+  const lines = [
+    textRun("This is the first line of a paragraph", 100),
+    textRun("and this is the second line of it", 114),
+    textRun("Total", 300),
+  ];
+  const grouped = groupTextObjectsIntoParagraphs(lines);
+  assert.equal(grouped.length, 2);
+  const [paragraph, label] = grouped;
+  assert.equal(paragraph.text, "This is the first line of a paragraph and this is the second line of it");
+  assert.equal(paragraph.multiline, true);
+  assert.equal(paragraph.paragraphLines.length, 2);
+  assert.equal(paragraph.lineHeight, 14);
+  assert.equal(paragraph.h, 28);
+  assert.equal(label.text, "Total");
+});
+
+test("lines in different typography or in table rows stay separate", () => {
+  const differentColor = groupTextObjectsIntoParagraphs([
+    textRun("This is the first line of a paragraph", 100),
+    textRun("and this is the second line of it", 114, { color: "#ff0000" }),
+  ]);
+  assert.equal(differentColor.length, 2);
+
+  const tableRows = groupTextObjectsIntoParagraphs([
+    textRun("A description of the first item", 100),
+    textRun("$10.00", 100, { x: 500 }),
+    textRun("A description of the second item", 114),
+    textRun("$12.00", 114, { x: 500 }),
+  ]);
+  assert.equal(tableRows.length, 4);
+});
+
+test("an untouched paragraph keeps its source line breaks", () => {
+  const [paragraph] = groupTextObjectsIntoParagraphs([
+    textRun("This is the first line of a paragraph", 100),
+    textRun("and this is the second line of it", 114),
+  ]);
+  // A font measuring 1% wider than the source must not reflow the paragraph.
+  const wider = (text) => measure(text) * 1.01;
+  assert.deepEqual(
+    layoutWrappedText(paragraph, paragraph.text, paragraph.w, wider),
+    ["This is the first line of a paragraph", "and this is the second line of it"],
+  );
+});
+
+test("an edited or resized paragraph is re-wrapped", () => {
+  const [paragraph] = groupTextObjectsIntoParagraphs([
+    textRun("This is the first line of a paragraph", 100),
+    textRun("and this is the second line of it", 114),
+  ]);
+  const edited = `${paragraph.text} now`;
+  assert.deepEqual(layoutWrappedText(paragraph, edited, paragraph.w, measure), wrapTextLines(edited, paragraph.w, measure));
+
+  const narrowed = { ...paragraph, w: 200 };
+  assert.deepEqual(
+    layoutWrappedText(narrowed, narrowed.text, narrowed.w, measure),
+    wrapTextLines(narrowed.text, narrowed.w, measure),
+  );
+});
+
+test("text hidden under a later opaque object is left out of the export", () => {
+  const visible = { type: "pdfText", page: 0, x: 0, y: 0, w: 100, h: 10, text: "visible" };
+  const covered = { type: "pdfText", page: 0, x: 0, y: 50, w: 100, h: 10, text: "covered" };
+  const otherPage = { type: "pdfText", page: 1, x: 0, y: 50, w: 100, h: 10, text: "other page" };
+  const cover = { type: "whiteout", page: 0, x: 0, y: 45, w: 100, h: 20 };
+  const above = { type: "text", page: 0, x: 0, y: 50, w: 100, h: 10, text: "typed over the cover" };
+  const objects = [visible, covered, otherPage, cover, above];
+
+  assert.equal(isCoveredByLaterOpaqueObject(objects, covered), true);
+  assert.equal(isCoveredByLaterOpaqueObject(objects, above), false);
+  assert.deepEqual(collectVisibleTextObjects(objects).map((object) => object.text), [
+    "visible",
+    "other page",
+    "typed over the cover",
+  ]);
+});
+
+test("deleted covers and deleted or empty text do not count", () => {
+  const text = { type: "pdfText", page: 0, x: 0, y: 0, w: 100, h: 10, text: "kept" };
+  const removedCover = { type: "whiteout", page: 0, x: 0, y: 0, w: 100, h: 10, deleted: true };
+  const deleted = { type: "pdfText", page: 0, x: 0, y: 30, w: 100, h: 10, text: "gone", deleted: true };
+  const blank = { type: "text", page: 0, x: 0, y: 60, w: 100, h: 10, text: "   " };
+  assert.deepEqual(collectVisibleTextObjects([text, removedCover, deleted, blank]), [text]);
+});
