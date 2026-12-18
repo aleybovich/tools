@@ -66,6 +66,12 @@ test("letters a font builds from parts still extract as the letters that were ty
   assert.equal(await exportAndExtract("Привет, Щёлочь. Nguyễn Thị Ánh ở Đống Đa"), "Привет, Щёлочь. Nguyễn Thị Ánh ở Đống Đa");
 });
 
+test("invisible characters a font file maps are left out, not drawn as spaces", async () => {
+  // Noto maps the accent mark (U+034F) and zero-width characters, and fontkit
+  // gives them its space glyph: a visible gap, and a space when copied.
+  assert.equal(await exportAndExtract("Phố phô\u034f, a\u200bb\u200dc"), "Phố phô, abc");
+});
+
 /** A resolver over real PDF-lib with nothing but the given embedded font files of the "source". */
 async function resolverWith(programs = new Map()) {
   const output = await PDFLib.PDFDocument.create();

@@ -16,6 +16,25 @@ const FIRST_VERSION_WITH_SAVED_APPEARANCE = 6;
 const FIRST_VERSION_WITH_REFLOWED_PARAGRAPHS = 7;
 /** Projects before this version did not store letter spacing; it is re-detected from the PDF. */
 const FIRST_VERSION_WITH_LETTER_SPACING = 9;
+/** Projects before this version stored text without the mark before overlaid accents; it is re-detected. */
+const FIRST_VERSION_WITH_ACCENT_MARKS = 10;
+
+const withoutAccentMarks = (text) => String(text).replace(/\u034f/g, "");
+
+/**
+ * Give `saved` the accent marks detection puts in the same text (see
+ * `ACCENT_MARK`), where its text is the detected text without them: an
+ * untouched run, which must keep redrawing the PDF's accents as accents.
+ */
+function copyAccentMarks(saved, detected) {
+  if (detected.text === saved.text || !detected.text.includes("\u034f")) return;
+  if (withoutAccentMarks(detected.text) !== saved.text) return;
+  saved.text = detected.text;
+  saved.paragraphLines?.forEach((line, index) => {
+    const detectedLine = detected.paragraphLines?.[index];
+    if (detectedLine && withoutAccentMarks(detectedLine.text) === line.text) line.text = detectedLine.text;
+  });
+}
 
 const APPEARANCE_KEYS = [
   "color",
@@ -110,7 +129,7 @@ function migrateProjectObjects(savedObjects, detectedObjects, projectVersion) {
       && saved.paragraphLines?.length > 1
       && projectVersion < FIRST_VERSION_WITH_REFLOWED_PARAGRAPHS;
     if (needsReflow) saved.text = saved.text.replace(/\s*[\r\n]+\s*/g, " ");
-    if (projectVersion >= FIRST_VERSION_WITH_LETTER_SPACING) return saved;
+    if (projectVersion >= FIRST_VERSION_WITH_ACCENT_MARKS) return saved;
 
     const match = detectedText.find((candidate) => (
       candidate.page === saved.page
@@ -118,6 +137,8 @@ function migrateProjectObjects(savedObjects, detectedObjects, projectVersion) {
       && Math.abs(candidate.sourceY - saved.sourceY) <= 2
     ));
     if (!match) return saved;
+    copyAccentMarks(saved, match);
+    if (projectVersion >= FIRST_VERSION_WITH_LETTER_SPACING) return saved;
     if (projectVersion < FIRST_VERSION_WITH_SAVED_APPEARANCE) {
       APPEARANCE_KEYS.forEach((key) => { saved[key] = match[key]; });
     }

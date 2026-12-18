@@ -13,6 +13,7 @@ import { pdfjsLib } from "./pdfjs.js";
 
 /** PDF text rendering modes that paint nothing (3: invisible, 7: clip only). */
 const INVISIBLE_RENDERING_MODES = new Set([3, 7]);
+const IDENTITY_MATRIX = [1, 0, 0, 1, 0, 0];
 
 /** Letter spacing below this fraction of the font size is taken for none. */
 const MINIMUM_LETTER_SPACING = 0.01;
@@ -52,23 +53,38 @@ function collectPaintedCharacters(operatorList) {
   const popOperations = new Set([OPS.restore, OPS.paintFormXObjectEnd, OPS.endGroup]);
   const characters = [];
   const stack = [];
-  let graphics = { fillColor: "#000000", invisible: false, fontSize: 0, characterSpacing: 0, wordSpacing: 0 };
+  let graphics = {
+    fillColor: "#000000", invisible: false, fontSize: 0, characterSpacing: 0, wordSpacing: 0, horizontalScale: 1,
+  };
   // Spaces can be painted by a text operator of their own, so this runs across operators.
   let spacesBefore = 0;
   // Text-space advance PDF.js left out of its text positions since the text was last placed.
   let unplaced = 0;
   // Counts the operators that place text: PDF.js catches up on its lag at each.
   let placement = 0;
+  // Where glyphs are painted, as PDF.js renders them: the text line matrix, the
+  // pen's distance along it (text space), and the leading for the next line.
+  // Points are in the space the text was placed in (the CTM is left out:
+  // they are only compared within a text item).
+  let textState = { lineMatrix: IDENTITY_MATRIX, pen: 0, leading: 0 };
+  const penPoint = () => {
+    const [a, b, , , e, f] = textState.lineMatrix;
+    return Number.isFinite(textState.pen) ? [e + a * textState.pen, f + b * textState.pen] : null;
+  };
+  const moveLine = (tx, ty) => {
+    const [a, b, c, d, e, f] = textState.lineMatrix;
+    textState = { ...textState, lineMatrix: [a, b, c, d, e + tx * a + ty * c, f + tx * b + ty * d], pen: 0 };
+  };
 
   for (let index = 0; index < operatorList.fnArray.length; index += 1) {
     const operation = operatorList.fnArray[index];
     const args = operatorList.argsArray[index];
     if (pushOperations.has(operation)) {
       // PDF.js keeps its text position with the rest of the state.
-      stack.push({ ...graphics, unplaced });
+      stack.push({ ...graphics, unplaced, textState: { ...textState } });
     } else if (popOperations.has(operation)) {
       const saved = stack.pop();
-      if (saved) ({ unplaced, ...graphics } = saved);
+      if (saved) ({ unplaced, textState, ...graphics } = saved);
     } else if (operation === OPS.setFillRGBColor) {
       graphics.fillColor = operatorRgb(args) || graphics.fillColor;
     } else if (operation === OPS.setFillGray) {
@@ -81,9 +97,25 @@ function collectPaintedCharacters(operatorList) {
       graphics.fontSize = Math.abs(Number(args?.[1])) || 0;
     } else if (operation === OPS.setCharSpacing) {
       graphics.characterSpacing = Number(args?.[0]) || 0;
+    } else if (operation === OPS.setHScale) {
+      graphics.horizontalScale = Number.isFinite(Number(args?.[0])) ? Number(args[0]) / 100 : 1;
+    } else if (operation === OPS.setLeading) {
+      textState = { ...textState, leading: Number(args?.[0]) || 0 };
     } else if (placingOperations.has(operation)) {
       unplaced = 0;
       placement += 1;
+      if (operation === OPS.beginText) {
+        textState = { ...textState, lineMatrix: IDENTITY_MATRIX, pen: 0 };
+      } else if (operation === OPS.setTextMatrix) {
+        const matrix = Array.from({ length: 6 }, (_, index) => Number(args?.[0]?.[index] ?? args?.[index]));
+        textState = { ...textState, lineMatrix: matrix.every(Number.isFinite) ? matrix : IDENTITY_MATRIX, pen: 0 };
+      } else if (operation === OPS.nextLine) {
+        moveLine(0, -textState.leading);
+      } else {
+        const [tx, ty] = [Number(args?.[0]) || 0, Number(args?.[1]) || 0];
+        if (operation === OPS.setLeadingMoveText) textState = { ...textState, leading: -ty };
+        moveLine(tx, ty);
+      }
     } else if (operation === OPS.setWordSpacing) {
       graphics.wordSpacing = Number(args?.[0]) || 0;
     } else if (operation === OPS.showText) {
@@ -95,10 +127,12 @@ function collectPaintedCharacters(operatorList) {
       // From the last letter on: the distance covered so far (ems), whether
       // spaces were painted, and whether the PDF moved the text in between.
       let run = null;
+      const scale = graphics.horizontalScale;
       for (const glyph of args?.[0] || []) {
         if (typeof glyph === "number") {
           // A number moves the following text back by that many thousandths of the font size.
           moved -= glyph / 1000;
+          textState.pen -= glyph / 1000 * graphics.fontSize * scale;
           if (run) {
             run.width -= glyph / 1000;
             run.moved = true;
@@ -106,6 +140,10 @@ function collectPaintedCharacters(operatorList) {
           continue;
         }
         const unicode = glyph?.unicode || "";
+        const start = penPoint();
+        textState.pen += ((Number(glyph?.width) / 1000) * graphics.fontSize + graphics.characterSpacing
+          + (glyph?.isSpace ? graphics.wordSpacing : 0)) * scale;
+        const end = penPoint();
         // PDF.js marks every glyph of character code 32 as a space, but a
         // subset font can give that code to a letter: the text decides.
         const isLetter = Boolean(unicode.trim());
@@ -130,6 +168,8 @@ function collectPaintedCharacters(operatorList) {
             character,
             color: graphics.fillColor,
             invisible: graphics.invisible,
+            start,
+            end,
             ...(unit === 0
               ? {
                 glyphStart: true,
@@ -170,13 +210,6 @@ function collectPaintedCharacters(operatorList) {
   return characters;
 }
 
-/**
- * Whether PDF.js takes a glyph for a zero-width diacritic in its text
- * content: it does so for any glyph whose text holds a combining mark, even
- * a whole letter written decomposed ("o" + U+0323 + U+0302). Such a letter is
- * still painted at its full width, so text positions and widths PDF.js
- * reports leave its advance out.
- */
 /** The gap between letters (ems) from which PDF.js puts a space between them. */
 const PDFJS_SPACE_GAP = 0.102;
 /**
@@ -187,6 +220,13 @@ const PDFJS_SPACE_GAP = 0.102;
  */
 const MINIMUM_REDRAWN_GAP = 0.15;
 
+/**
+ * Whether PDF.js takes a glyph for a zero-width diacritic in its text
+ * content: it does so for any glyph whose text holds a combining mark, even
+ * a whole letter written decomposed ("o" + U+0323 + U+0302). Such a letter is
+ * still painted at its full width, so text positions and widths PDF.js
+ * reports leave its advance out.
+ */
 const takenForDiacritic = (unicode) => !/^\s/u.test(unicode) && /\p{Mn}/u.test(unicode);
 
 /**
@@ -298,8 +338,12 @@ function paintRunsOf(text, painted) {
       const last = runs.at(-1);
       if (last && last.color === glyph.color && last.invisible === glyph.invisible) {
         last.to = offset + character.length;
+        last.end = glyph.end;
       } else {
-        runs.push({ from: offset, to: offset + character.length, color: glyph.color, invisible: glyph.invisible });
+        runs.push({
+          from: offset, to: offset + character.length, color: glyph.color, invisible: glyph.invisible,
+          start: glyph.start, end: glyph.end,
+        });
       }
     } else if (runs.length) {
       // Characters without a glyph of their own (marks) go with the run they follow.
@@ -308,7 +352,27 @@ function paintRunsOf(text, painted) {
     offset += character.length;
     position += length;
   }
-  return runs.length > 1 ? runs : null;
+  return runs.length > 1 ? placedRuns(runs, painted) : null;
+}
+
+/**
+ * `runs` with where each starts (`offset`) and how long it is (`share`), as
+ * fractions of the length of the item's painted glyphs, where the positions
+ * of all glyphs are known.
+ */
+function placedRuns(runs, painted) {
+  const first = painted.find((character) => character.start)?.start;
+  const last = painted.findLast((character) => character.end)?.end;
+  const known = first && last && painted.every((character) => character.start && character.end);
+  const direction = known ? [last[0] - first[0], last[1] - first[1]] : null;
+  const length = direction ? direction[0] ** 2 + direction[1] ** 2 : 0;
+  return runs.map(({ start, end, ...run }) => {
+    if (!(length > 0)) return run;
+    const along = (point) => ((point[0] - first[0]) * direction[0] + (point[1] - first[1]) * direction[1]) / length;
+    const offset = along(start);
+    const share = along(end) - offset;
+    return Number.isFinite(offset) && share > 0 ? { ...run, offset, share } : run;
+  });
 }
 
 /**
@@ -586,16 +650,21 @@ export async function extractPageText(page, viewport, pageIndex, canvas, fontFac
 
 /**
  * One run per stretch of `object`'s text painted alike (`paintRuns`), each
- * placed by its share of the run's natural width.
+ * placed where the PDF painted it or, where that is not known, by its share
+ * of the run's natural width; along the run's baseline, rotated or not.
  */
 function splitByPaint(object, paintRuns) {
   const natural = (text) => sourceTextWidth(object, text) || text.length;
   const total = natural(object.text);
-  return paintRuns.map(({ from, to, color, invisible }) => {
+  const angle = (Number(object.textRotation) || 0) * Math.PI / 180;
+  const placed = paintRuns.every((run) => Number.isFinite(run.offset) && Number.isFinite(run.share));
+  return paintRuns.map(({ from, to, color, invisible, offset, share }) => {
     const text = object.text.slice(from, to);
-    const x = object.x + object.w * natural(object.text.slice(0, from)) / total;
-    const w = Math.max(4, object.w * natural(text) / total);
-    const part = { ...object, id: uid(), text, x, w, color, sourceX: x, sourceW: w };
+    const distance = object.w * (placed ? offset : natural(object.text.slice(0, from)) / total);
+    const x = object.x + distance * Math.cos(angle);
+    const y = object.y + distance * Math.sin(angle);
+    const w = Math.max(4, object.w * (placed ? share : natural(text) / total));
+    const part = { ...object, id: uid(), text, x, y, w, color, sourceX: x, sourceY: y, sourceW: w };
     delete part.spaceGaps;
     delete part.invisible;
     if (invisible) part.invisible = true;

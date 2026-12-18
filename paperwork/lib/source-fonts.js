@@ -315,8 +315,9 @@ function addAccentedGlyphs(accented, baseUses) {
         }
       }
       // The accent alone, where text detection gave it an item of its own.
+      // An accent without text never gets the mark, which must not stand for it.
       const accentAlone = ACCENT_MARK + accentText;
-      if (!table.glyphs.has(accentAlone)) {
+      if (accentText && !table.glyphs.has(accentAlone)) {
         table.glyphs.set(accentAlone, { code: accent.originalCharCode, width: Number(accent.width) || 0 });
       }
       // An accent with text of its own has its own place in the extracted

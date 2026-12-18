@@ -220,6 +220,25 @@ test("a run detection read without its spaces takes the saved text", () => {
   assert.equal(restored[0].spaceGaps, undefined);
 });
 
+test("saved text is found again without the invisible marks the export left out", () => {
+  const page = { width: 600, height: 800 };
+  const saved = (text, w) => ({ version: 3, objects: [{ type: "text", page: 0, x: 50, y: 100, w, h: 14, text, fontSize: 12 }] });
+  // Drawn in a font other than the source's, the accent mark is not in the export.
+  const redrawn = textRun("phô, Hà Nư", 100, { x: 50, w: 100 });
+  const restored = restoreEditMapObjects(saved("phô\u034f, Hà Nư", 100), [redrawn], 0, page);
+  assert.deepEqual(restored.map((object) => object.text), ["phô, Hà Nư"]);
+
+  // A run that lost its spaces keeps its own marks and takes the saved spaces.
+  const marked = textRun("phô\u034f,Hà", 100, { x: 50, w: 60 });
+  const spaced = restoreEditMapObjects(saved("phô, Hà", 60), [marked], 0, page);
+  assert.deepEqual(spaced.map((object) => object.text), ["phô\u034f, Hà"]);
+
+  // A piece of a longer run, but for its marks and spaces, is not restored again.
+  const longer = textRun("ông Ngô\u034f,bà Tô\u034f,cô Lê", 100, { x: 50, w: 200 });
+  const kept = restoreEditMapObjects(saved("ông Ngô, bà Tô", 120), [longer], 0, page);
+  assert.deepEqual(kept.map((object) => object.text), ["ông Ngô\u034f,bà Tô\u034f,cô Lê"]);
+});
+
 test("a paragraph that takes its spaces from the saved text keeps its lines", () => {
   const detected = textRun("Новыйрайон,площадь иёлка", 100, {
     x: 50,

@@ -45,7 +45,7 @@ export function fitsStandardFontEncoding(text) {
   for (const character of String(text ?? "")) {
     const code = character.codePointAt(0);
     const printable = (code >= 0x20 && code <= 0x7e) || (code >= 0xa0 && code <= 0xff);
-    if (!printable && !/[\s\p{Cf}]/u.test(character) && !WIN_ANSI_EXTRAS.has(character)) return false;
+    if (!printable && !/[\s\p{Cf}\u034f]/u.test(character) && !WIN_ANSI_EXTRAS.has(character)) return false;
   }
   return true;
 }

@@ -163,8 +163,10 @@ const charactersWithout = (supports) => (text) => (
  * Characters that need no glyph are not checked when a font is chosen, but
  * PDF-lib cannot draw the ones the font lacks: a standard font throws on a
  * thin or narrow no-break space, a font file draws its "missing" box. Such
- * spaces become ordinary spaces and invisible characters are left out;
- * `hasCharacter` tells which characters the font has. A font file without
+ * spaces become ordinary spaces and invisible characters are left out,
+ * even where the font maps them: fontkit draws such a character with the
+ * space glyph, a visible gap. `hasCharacter` tells which characters the font
+ * has. A font file without
  * even an ordinary space gets a gap of `MISSING_SPACE_ADVANCE` instead.
  */
 function pdfLibFont(font, kind, hasCharacter, paintText) {
@@ -177,8 +179,8 @@ function pdfLibFont(font, kind, hasCharacter, paintText) {
   const drawable = (text) => {
     let result = "";
     for (const character of text) {
-      if (needsGlyph(character) || hasCharacter(character)) result += character;
-      else if (/\s/u.test(character)) result += " ";
+      if (needsGlyph(character)) result += character;
+      else if (/\s/u.test(character)) result += hasCharacter(character) ? character : " ";
     }
     return result;
   };

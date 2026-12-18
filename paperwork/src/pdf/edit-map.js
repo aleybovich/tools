@@ -98,9 +98,13 @@ function textObjectFromSavedEntry(saved, text, pageIndex, box) {
 }
 
 // Texts are compared composed: the export can draw text the source had
-// decomposed (a letter and its combining accents) as composed letters.
-const normalizeWhitespace = (text) => String(text).normalize("NFC").replace(/\s+/g, " ").trim();
-const withoutWhitespace = (text) => String(text).normalize("NFC").replace(/\s+/g, "");
+// decomposed (a letter and its combining accents) as composed letters. They
+// are also compared without invisible characters (the accent mark among them):
+// a font other than the source's draws none of them, so the text found in the
+// export can lack what was saved.
+const comparable = (text) => String(text).normalize("NFC").replace(/[\p{Cf}\u034f]/gu, "");
+const normalizeWhitespace = (text) => comparable(text).replace(/\s+/g, " ").trim();
+const withoutWhitespace = (text) => comparable(text).replace(/\s+/g, "");
 
 function centerIsInside(object, box) {
   const centerX = object.x + object.w / 2;
@@ -116,25 +120,49 @@ function boxCenterIsInside(box, object) {
   return centerIsInside({ x: box.x, y: box.y, w: box.w, h: box.h }, object);
 }
 
+const isInvisible = (character) => /[\p{Cf}\u034f]/u.test(character);
+
+/**
+ * The characters of `detected` with the whitespace of `saved`, whose other
+ * characters are the same but for invisible ones (both composed).
+ */
+function withSavedSpacing(detected, saved) {
+  const characters = [...detected].filter((character) => !/\s/u.test(character));
+  let index = 0;
+  let result = "";
+  for (const character of saved) {
+    if (/\s/u.test(character)) {
+      result += character;
+    } else if (!isInvisible(character)) {
+      while (index < characters.length && isInvisible(characters[index])) result += characters[index++];
+      if (index < characters.length) result += characters[index++];
+    }
+  }
+  return result + characters.slice(index).join("");
+}
+
 /**
  * Give a detected run the spaces of its saved text, which detection lost.
  * Its lines keep their source breaks, now with the spaces in them, and the
  * horizontal scaling measured on the text without them is corrected where
- * `measureText(object, text)` can tell by how much.
+ * `measureText(object, text)` can tell by how much. The run keeps its own
+ * characters otherwise: the export may have drawn the saved text in a font
+ * that leaves out invisible ones.
  */
-function adoptSavedSpacing(object, text, measureText) {
+function adoptSavedSpacing(object, savedText, measureText) {
+  const text = withSavedSpacing(object.text.normalize("NFC"), savedText.normalize("NFC"));
   const before = measureText?.(object, object.text);
   const after = measureText?.(object, text);
   if (before > 0 && after > 0) object.textScaleX = clamp((object.textScaleX || 1) * before / after, 0.25, 4);
   if (Array.isArray(object.paragraphLines)) {
-    const characters = [...text.normalize("NFC")];
+    const characters = [...text];
     let index = 0;
     const lines = object.paragraphLines.map((line) => {
       let letters = withoutWhitespace(line.text).length;
       let lineText = "";
       while (index < characters.length && /\s/u.test(characters[index])) index += 1;
       while (index < characters.length && letters > 0) {
-        if (!/\s/u.test(characters[index])) letters -= 1;
+        if (!/\s/u.test(characters[index]) && !isInvisible(characters[index])) letters -= 1;
         lineText += characters[index];
         index += 1;
       }
@@ -145,7 +173,7 @@ function adoptSavedSpacing(object, text, measureText) {
     if (lines.every(Boolean) && !characters.slice(index).join("").trim()) object.paragraphLines = lines;
     else delete object.paragraphLines;
   }
-  object.text = Array.isArray(object.paragraphLines) ? text.normalize("NFC") : text;
+  object.text = text;
   delete object.spaceGaps;
 }
 
@@ -220,15 +248,15 @@ export function restoreEditMapObjects(editMap, pageObjects, pageIndex, pageSize,
 
   // Detection may read text drawn as several pieces as one run (pieces of
   // one line in one font, in a file that does not keep them apart). A piece
-  // such a run contains is there already and must not be restored a second
-  // time; but where the run is made of saved pieces and nothing else, the
+  // such a run contains (spaces aside: detection can lose them) is there
+  // already and must not be restored a second time; but where the run is made of saved pieces and nothing else, the
   // pieces come back instead, each with its own colour and style.
   const piecesOf = new Map();
   for (const entry of unmatched) {
     const container = detectedText.find((object) => (
       !claimed.has(object)
-      && normalizeWhitespace(object.text).length > entry.normalizedText.length
-      && normalizeWhitespace(object.text).includes(entry.normalizedText)
+      && withoutWhitespace(object.text).length > withoutWhitespace(entry.text).length
+      && withoutWhitespace(object.text).includes(withoutWhitespace(entry.text))
       && boxCenterIsInside(entry.box, object)
     ));
     if (!container) continue;

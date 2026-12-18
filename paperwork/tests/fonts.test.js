@@ -161,6 +161,8 @@ test("installed fonts are matched by PostScript name, full name, then family and
 test("standard PDF fonts cover Western text only", () => {
   assert.equal(fitsStandardFontEncoding("Café – “quoted”, 10 €\nnext line"), true);
   assert.equal(fitsStandardFontEncoding("Привет"), false);
+  // The mark detection puts before an overlaid accent needs no glyph.
+  assert.equal(fitsStandardFontEncoding("Ho\u034f, Ha"), true);
   assert.equal(fitsStandardFontEncoding("Nguyễn"), false);
   assert.equal(fitsStandardFontEncoding(""), true);
 });
