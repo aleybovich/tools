@@ -278,6 +278,7 @@ export function restoreEditMapObjects(editMap, pageObjects, pageIndex, pageSize,
     const lines = detectedText.filter((object) => (
       !claimed.has(object)
       && centerIsInside(object, entry.box)
+      && normalizeWhitespace(object.text)
       && entry.normalizedText.includes(normalizeWhitespace(object.text))
     ));
     const object = lines.length

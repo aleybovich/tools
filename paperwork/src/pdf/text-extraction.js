@@ -15,6 +15,19 @@ import { pdfjsLib } from "./pdfjs.js";
 const INVISIBLE_RENDERING_MODES = new Set([3, 7]);
 const IDENTITY_MATRIX = [1, 0, 0, 1, 0, 0];
 
+/** The six numbers of a PDF.js matrix argument (an array or typed array), or null. */
+function matrixOf(value) {
+  const matrix = Array.from({ length: 6 }, (_, index) => Number(value?.[index]));
+  return matrix.every(Number.isFinite) ? matrix : null;
+}
+
+/** `matrix` applied after `ctm`: the CTM once a `cm` (or a form's matrix) is applied. */
+function concatenate(matrix, ctm) {
+  const [a, b, c, d, e, f] = matrix;
+  const [A, B, C, D, E, F] = ctm;
+  return [a * A + b * C, a * B + b * D, c * A + d * C, c * B + d * D, e * A + f * C + E, e * B + f * D + F];
+}
+
 /** Letter spacing below this fraction of the font size is taken for none. */
 const MINIMUM_LETTER_SPACING = 0.01;
 
@@ -55,6 +68,7 @@ function collectPaintedCharacters(operatorList) {
   const stack = [];
   let graphics = {
     fillColor: "#000000", invisible: false, fontSize: 0, characterSpacing: 0, wordSpacing: 0, horizontalScale: 1,
+    ctm: IDENTITY_MATRIX,
   };
   // Spaces can be painted by a text operator of their own, so this runs across operators.
   let spacesBefore = 0;
@@ -64,12 +78,15 @@ function collectPaintedCharacters(operatorList) {
   let placement = 0;
   // Where glyphs are painted, as PDF.js renders them: the text line matrix, the
   // pen's distance along it (text space), and the leading for the next line.
-  // Points are in the space the text was placed in (the CTM is left out:
-  // they are only compared within a text item).
+  // Points are in the page's default space: PDF.js can make one text item of
+  // text objects that each placed their text with a `cm` of their own.
   let textState = { lineMatrix: IDENTITY_MATRIX, pen: 0, leading: 0 };
   const penPoint = () => {
+    if (!Number.isFinite(textState.pen)) return null;
     const [a, b, , , e, f] = textState.lineMatrix;
-    return Number.isFinite(textState.pen) ? [e + a * textState.pen, f + b * textState.pen] : null;
+    const [x, y] = [e + a * textState.pen, f + b * textState.pen];
+    const [A, B, C, D, E, F] = graphics.ctm;
+    return [A * x + C * y + E, B * x + D * y + F];
   };
   const moveLine = (tx, ty) => {
     const [a, b, c, d, e, f] = textState.lineMatrix;
@@ -82,6 +99,13 @@ function collectPaintedCharacters(operatorList) {
     if (pushOperations.has(operation)) {
       // PDF.js keeps its text position with the rest of the state.
       stack.push({ ...graphics, unplaced, textState: { ...textState } });
+      if (operation === OPS.paintFormXObjectBegin) {
+        const formMatrix = matrixOf(args?.[0]);
+        if (formMatrix) graphics.ctm = concatenate(formMatrix, graphics.ctm);
+      }
+    } else if (operation === OPS.transform) {
+      const matrix = matrixOf(args);
+      if (matrix) graphics.ctm = concatenate(matrix, graphics.ctm);
     } else if (popOperations.has(operation)) {
       const saved = stack.pop();
       if (saved) ({ unplaced, textState, ...graphics } = saved);
@@ -107,8 +131,8 @@ function collectPaintedCharacters(operatorList) {
       if (operation === OPS.beginText) {
         textState = { ...textState, lineMatrix: IDENTITY_MATRIX, pen: 0 };
       } else if (operation === OPS.setTextMatrix) {
-        const matrix = Array.from({ length: 6 }, (_, index) => Number(args?.[0]?.[index] ?? args?.[index]));
-        textState = { ...textState, lineMatrix: matrix.every(Number.isFinite) ? matrix : IDENTITY_MATRIX, pen: 0 };
+        const matrix = matrixOf(args?.[0]?.length === 6 ? args[0] : args);
+        textState = { ...textState, lineMatrix: matrix || IDENTITY_MATRIX, pen: 0 };
       } else if (operation === OPS.nextLine) {
         moveLine(0, -textState.leading);
       } else {
@@ -355,6 +379,9 @@ function paintRunsOf(text, painted) {
   return runs.length > 1 ? placedRuns(runs, painted) : null;
 }
 
+/** How far (a fraction of the item) a run's position may stray off its item or into the run before it. */
+const PLACEMENT_TOLERANCE = 0.05;
+
 /**
  * `runs` with where each starts (`offset`) and how long it is (`share`), as
  * fractions of the length of the item's painted glyphs, where the positions
@@ -366,12 +393,19 @@ function placedRuns(runs, painted) {
   const known = first && last && painted.every((character) => character.start && character.end);
   const direction = known ? [last[0] - first[0], last[1] - first[1]] : null;
   const length = direction ? direction[0] ** 2 + direction[1] ** 2 : 0;
-  return runs.map(({ start, end, ...run }) => {
-    if (!(length > 0)) return run;
-    const along = (point) => ((point[0] - first[0]) * direction[0] + (point[1] - first[1]) * direction[1]) / length;
-    const offset = along(start);
-    const share = along(end) - offset;
-    return Number.isFinite(offset) && share > 0 ? { ...run, offset, share } : run;
+  const along = (point) => ((point[0] - first[0]) * direction[0] + (point[1] - first[1]) * direction[1]) / length;
+  const placed = length > 0 ? runs.map(({ start, end }) => [along(start), along(end)]) : [];
+  // Runs out of order or off the item mean the positions are not to be
+  // trusted (a matrix this misses): their natural widths place them instead.
+  const trusted = placed.length && placed.every(([from, to], index) => (
+    Number.isFinite(from) && to > from && from >= -PLACEMENT_TOLERANCE && to <= 1 + PLACEMENT_TOLERANCE
+    && (index === 0 || from >= placed[index - 1][1] - PLACEMENT_TOLERANCE)
+  ));
+  return runs.map((run, index) => {
+    const result = { ...run };
+    delete result.start;
+    delete result.end;
+    return trusted ? { ...result, offset: placed[index][0], share: placed[index][1] - placed[index][0] } : result;
   });
 }
 
