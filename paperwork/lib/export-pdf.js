@@ -33,6 +33,8 @@ const MINIMUM_LINE_SCALE = 0.5;
 const MAXIMUM_LINE_SCALE = 2;
 /** Most extra space, as a multiple of the font size, a word gap takes on before the letters are stretched. */
 const MAXIMUM_EXTRA_WORD_GAP = 1.5;
+/** Width of the smallest box detection gives a text run, in editor pixels. */
+const SMALLEST_DETECTED_WIDTH = 4;
 /** Limits of the letter spacing taken over from the source, as a multiple of the font size. */
 const MINIMUM_LETTER_SPACING = -0.2;
 const MAXIMUM_LETTER_SPACING = 2;
@@ -131,7 +133,10 @@ function drawTextLine(pdfPage, PDFLib, line, { font, matrix, invisible, y, ...te
  */
 function lineTargets(object, lines, { multiline, scaleX, measureEditorText }) {
   if (object.type === "pdfText" && !object.modified) {
-    if (!multiline && lines.length === 1 && object.sourceW > 0) return [{ width: object.sourceW }];
+    // Detection gives no box less than 4px wide: a narrower run has no width to fit to.
+    if (!multiline && lines.length === 1 && object.sourceW > SMALLEST_DETECTED_WIDTH) {
+      return [{ width: object.sourceW, spaceGaps: object.spaceGaps }];
+    }
     const sourceLines = (object.paragraphLines || []).filter((line) => String(line?.text || "").trim());
     const keepsSourceLines = sourceLines.length === lines.length
       && sourceLines.every((line, index) => String(line.text).trim() === lines[index] && line.w > 0);
@@ -141,6 +146,7 @@ function lineTargets(object, lines, { multiline, scaleX, measureEditorText }) {
         // Lines of one paragraph can be spaced differently. A line without a
         // value of its own (saved by an older version) takes the paragraph's.
         ...(Number(line.letterSpacing) ? { letterSpacing: Number(line.letterSpacing) } : {}),
+        spaceGaps: line.spaceGaps,
         ...(Number.isFinite(line.x) && Number.isFinite(line.baseline) ? { x: line.x, baseline: line.baseline } : {}),
       }));
     }
@@ -149,6 +155,32 @@ function lineTargets(object, lines, { multiline, scaleX, measureEditorText }) {
     const width = measureEditorText ? measureEditorText(object, line) * scaleX : NaN;
     return width > 0 ? { width } : null;
   });
+}
+
+/**
+ * An untouched line cut where the source left a gap between words without
+ * painting a space (`spaceGaps`: per run of whitespace in the line, the gap
+ * in ems, or null for a painted space). Returns `[{ text, gap }]`, `gap`
+ * being the gap after that piece, or null when the line has no such gaps or
+ * does not line up with them.
+ */
+function gapPieces(line, spaceGaps) {
+  if (!Array.isArray(spaceGaps) || !spaceGaps.some(Number.isFinite)) return null;
+  // Only words parted by single spaces line up with the gaps one to one.
+  if (!/^\S+(?: \S+)*$/u.test(line)) return null;
+  const parts = line.split(/( )/u);
+  if ((parts.length - 1) / 2 !== spaceGaps.length) return null;
+  const pieces = [{ text: parts[0], gap: null }];
+  for (let index = 1; index < parts.length; index += 2) {
+    const gap = spaceGaps[(index - 1) / 2];
+    if (Number.isFinite(gap)) {
+      pieces.at(-1).gap = gap;
+      pieces.push({ text: parts[index + 1], gap: null });
+    } else {
+      pieces.at(-1).text += parts[index] + parts[index + 1];
+    }
+  }
+  return pieces;
 }
 
 /**
@@ -238,17 +270,30 @@ async function drawPdfTextObject(pdfPage, object, scale, resolveFont, PDFLib, me
     const spreadWidth = lineSpacing ? font.widthOfTextAtSize(line, fontSize, lineSpacing) - lineSpacing : fontWidth;
     // Spacing so tight that nothing of the line would be left is not applied.
     if (spreadWidth <= 0) lineSpacing = 0;
-    const naturalWidth = lineSpacing ? spreadWidth : fontWidth;
+    // Gaps the source left between words without painting a space are
+    // repeated exactly rather than evened out with the other word gaps:
+    // letters painted in another font, say, fill them.
+    const pieces = target ? gapPieces(line, target.spaceGaps) : null;
+    const advanceOf = (text) => font.widthOfTextAtSize(text, fontSize, lineSpacing);
+    const gapAfter = (piece) => piece.gap * fontSize - lineSpacing;
+    const naturalWidth = pieces
+      ? pieces.reduce((sum, piece) => sum + advanceOf(piece.text) + (piece.gap === null ? 0 : gapAfter(piece)), 0) - lineSpacing
+      : (lineSpacing ? spreadWidth : fontWidth);
     let lineScaleX = scaleX;
     let wordSpacing = 0;
     let measured = naturalWidth * scaleX;
     if (target && naturalWidth > 0) {
-      const fit = fitLine(line, naturalWidth, target.width * scale, fontSize);
+      const spacedText = pieces ? pieces.map((piece) => piece.text).join("") : line;
+      const fit = fitLine(spacedText, naturalWidth, target.width * scale, fontSize);
       lineScaleX = fit.scaleX;
       wordSpacing = fit.wordSpacing;
       measured = (naturalWidth + wordSpacing * fit.gaps) * lineScaleX;
     }
     const spacing = { wordSpacing, characterSpacing: lineSpacing };
+    /** Draw the line under `matrix`, with the gaps of its own where it has them. */
+    const drawLine = (options) => {
+      drawTextLine(pdfPage, PDFLib, line, pieces ? { ...options, spaceGaps: target.spaceGaps } : options);
+    };
     if (!wraps && measured > availableWidth * LINE_FIT_TOLERANCE) {
       const condensing = Math.max(MINIMUM_LINE_CONDENSING, availableWidth / measured);
       lineScaleX *= condensing;
@@ -260,7 +305,7 @@ async function drawPdfTextObject(pdfPage, object, scale, resolveFont, PDFLib, me
       const angle = -rotation * Math.PI / 180;
       const cos = Math.cos(angle);
       const sin = Math.sin(angle);
-      drawTextLine(pdfPage, PDFLib, line, {
+      drawLine({
         ...textOptions,
         ...spacing,
         matrix: [cos * lineScaleX, sin * lineScaleX, -sin, cos, object.x * scale, firstBaseline],
@@ -280,7 +325,7 @@ async function drawPdfTextObject(pdfPage, object, scale, resolveFont, PDFLib, me
     } else if (object.align === "right") {
       x = (object.x + object.w) * scale - measured - padding;
     }
-    drawTextLine(pdfPage, PDFLib, line, { ...textOptions, ...spacing, matrix: [lineScaleX, 0, 0, 1, x, 0], y });
+    drawLine({ ...textOptions, ...spacing, matrix: [lineScaleX, 0, 0, 1, x, 0], y });
   }
 }
 

@@ -17,10 +17,12 @@
  */
 
 import { normalizedFontKey } from "./fonts.js";
-import { advanceUnits, createTextPainter, wordGapUnits } from "./pdf-text.js";
+import { advanceUnits, createTextPainter, gapAfterWord, wordGapUnits } from "./pdf-text.js";
 
 /** Advance, in 1/1000 em, for a space in a font that never painted one. */
 const DEFAULT_SPACE_ADVANCE = 260;
+/** Share of an accent glyph's width that has to lie over the glyph before it. */
+const ACCENT_OVERLAP = 0.5;
 /** How many glyphs back a ligature may reach when text is matched to glyphs. */
 const MAX_LIGATURE_LOOKBACK = 3;
 /** How deep to follow form XObjects when looking for font resources. */
@@ -71,6 +73,8 @@ const spellingInExtractedText = (unicode) => unicode.replaceAll(SPELLED_OUT_BY_P
  * "No" of "Nokia" wherever the font lacks a plain "N".
  */
 export function createGlyphMatcher({ glyphs, compatibility = new Map() }, maximumCode = Infinity) {
+  /** A glyph is usable when all of its codes fit the font's code size. */
+  const usable = (glyph) => glyph && glyph.code < maximumCode && !(glyph.accent?.code >= maximumCode);
   const lengthsOf = (map) => [...new Set([...map.keys()].map((key) => key.length))].sort((first, second) => second - first);
   const tables = [[glyphs, lengthsOf(glyphs)], [compatibility, lengthsOf(compatibility)]];
 
@@ -78,7 +82,7 @@ export function createGlyphMatcher({ glyphs, compatibility = new Map() }, maximu
     for (const [map, lengths] of tables) {
       for (const length of lengths) {
         const glyph = map.get(text.slice(index, index + length));
-        if (glyph && glyph.code < maximumCode) return { glyph, length };
+        if (usable(glyph)) return { glyph, length };
       }
     }
     return null;
@@ -95,7 +99,7 @@ export function createGlyphMatcher({ glyphs, compatibility = new Map() }, maximu
       for (const length of tables[1][1]) {
         if (start + length <= index) break;
         const glyph = compatibility.get(text.slice(start, start + length));
-        if (glyph && glyph.code < maximumCode) return { glyph, back, start, end: start + length };
+        if (usable(glyph)) return { glyph, back, start, end: start + length };
       }
     }
     return null;
@@ -186,6 +190,16 @@ export async function collectSourceGlyphs(pdfDocumentProxy, pdfjsLib) {
     }
   };
 
+  /** Accents painted over the glyph before them, and how often each base glyph appeared at all. */
+  const accented = [];
+  const baseUses = new Map();
+  const countUse = (table, glyph) => {
+    const key = `${glyph.originalCharCode}`;
+    if (!baseUses.has(table)) baseUses.set(table, new Map());
+    const uses = baseUses.get(table);
+    uses.set(key, (uses.get(key) || 0) + 1);
+  };
+
   for (let pageNumber = 1; pageNumber <= pdfDocumentProxy.numPages; pageNumber += 1) {
     const page = await pdfDocumentProxy.getPage(pageNumber);
     const operatorList = await page.getOperatorList();
@@ -202,13 +216,93 @@ export async function collectSourceGlyphs(pdfDocumentProxy, pdfjsLib) {
       } else if (operation === OPS.setFont) {
         table = tableFor(page, args?.[0]);
       } else if (operation === OPS.showText && table) {
+        let previous = null;
+        let back = 0;
         for (const glyph of args?.[0] || []) {
-          if (glyph && typeof glyph === "object") addGlyph(table, glyph);
+          if (typeof glyph === "number") {
+            back += glyph;
+            continue;
+          }
+          if (!glyph || typeof glyph !== "object") continue;
+          addGlyph(table, glyph);
+          countUse(table, glyph);
+          if (previous && isOverlaidAccent(glyph, back)) accented.push({ table, base: previous, accent: glyph, back });
+          previous = glyph;
+          back = 0;
         }
       }
     }
   }
+  addAccentedGlyphs(accented, baseUses);
   return tables;
+}
+
+/**
+ * Whether `glyph`, painted after a move back by `back` thousandths of an em,
+ * is an accent placed over the glyph before it. Some producers build letters
+ * a font lacks that way (LibreOffice: "ồ" as "ô", a move back, and a grave
+ * accent). Such an accent is no letter or digit of its own, and most of it
+ * lies over the glyph before it.
+ */
+const isOverlaidAccent = (glyph, back) => (
+  back > 0
+  && back >= ACCENT_OVERLAP * (Number(glyph.width) || 0)
+  && !/[\p{L}\p{N}]/u.test(glyph.unicode || "")
+);
+
+/**
+ * Register letters built from a base glyph and an accent (see
+ * `isOverlaidAccent`) as glyphs of their own. Drawn, they repeat the
+ * source: the base glyph, the move back, the accent. They are found under
+ * the text PDF.js gives for the pair and, where the base glyph never
+ * appears without that accent and the accent is not a combining mark (the
+ * base glyph's own text is then usually the whole letter), under the base
+ * glyph's text too.
+ */
+function addAccentedGlyphs(accented, baseUses) {
+  const pairs = new Map();
+  for (const { table, base, accent, back } of accented) {
+    const key = `${base.originalCharCode}:${accent.originalCharCode}`;
+    if (!pairs.has(table)) pairs.set(table, new Map());
+    const pair = pairs.get(table).get(key) ?? { base, accent, backs: [], count: 0 };
+    pair.backs.push(back);
+    pair.count += 1;
+    pairs.get(table).set(key, pair);
+  }
+  for (const [table, tablePairs] of pairs) {
+    for (const { base, accent, backs, count } of tablePairs.values()) {
+      if (!Number.isInteger(base.originalCharCode) || !Number.isInteger(accent.originalCharCode)) continue;
+      const back = backs.sort((first, second) => first - second)[Math.floor(backs.length / 2)];
+      const baseWidth = Number(base.width) || 0;
+      const accentWidth = Number(accent.width) || 0;
+      // Under the text of the pair, the pen ends after the accent, as in the source.
+      const pair = {
+        code: base.originalCharCode,
+        width: baseWidth - back + accentWidth,
+        accent: { code: accent.originalCharCode, back, after: 0 },
+      };
+      // Under the base glyph's own text, the pen goes back to the end of the
+      // base glyph: the letter is as wide as the text PDF.js measured for it.
+      const letter = { ...pair, width: baseWidth, accent: { ...pair.accent, after: back - accentWidth } };
+      const baseText = base.unicode || "";
+      const pairText = baseText + (accent.unicode || "");
+      if (baseText) {
+        // A combining accent comes out of text extraction composed with its letter.
+        for (const spelling of [pairText, pairText.normalize("NFC")]) {
+          if (!table.glyphs.has(spelling)) table.glyphs.set(spelling, pair);
+        }
+      }
+      // An accent whose text is a combining mark has its own place in the
+      // text, so the base glyph's text is only the base letter.
+      const accentInText = /\p{M}/u.test(accent.unicode || "");
+      const alwaysAccented = baseUses.get(table)?.get(`${base.originalCharCode}`) === count;
+      if (!accentInText && alwaysAccented && table.glyphs.get(baseText)?.code === base.originalCharCode) {
+        table.glyphs.set(baseText, letter);
+        const composed = baseText.normalize("NFC");
+        if (table.glyphs.get(composed)?.code === base.originalCharCode) table.glyphs.set(composed, letter);
+      }
+    }
+  }
 }
 
 /** Yield every font dictionary reachable from the pages' resources, once each. */
@@ -379,15 +473,20 @@ export function createSourceGlyphFont({ output, PDFLib, copier, dictionary, byte
     widthOfTextAtSize(text, size, characterSpacing = 0) {
       const glyphs = layout(text);
       const units = glyphs.reduce((sum, glyph) => sum + (glyph ? glyph.width : spaceAdvance), 0);
-      return units * size / 1000 + characterSpacing * glyphs.length;
+      // A letter built with an accent is two glyphs, each followed by the spacing.
+      const shown = glyphs.reduce((sum, glyph) => sum + (glyph?.accent && !glyph.accent.after ? 2 : 1), 0);
+      return units * size / 1000 + characterSpacing * shown;
     },
 
     /**
      * Draw one line of text with its baseline starting at (`x`, `y`).
      * `wordSpacing` widens every space by that many points, and
-     * `characterSpacing` is added after every character.
+     * `characterSpacing` is added after every character. `spaceGaps` (see
+     * `gapAfterWord`) replaces spaces with gaps of a given width.
      */
-    drawText(pdfPage, text, { x = 0, y = 0, size, color, opacity = 1, wordSpacing = 0, characterSpacing = 0 }) {
+    drawText(pdfPage, text, {
+      x = 0, y = 0, size, color, opacity = 1, wordSpacing = 0, characterSpacing = 0, spaceGaps,
+    }) {
       const { PDFHexString } = PDFLib;
       const wordGap = wordGapUnits(wordSpacing, size);
       // Character spacing follows every code shown; a gap standing for a space gets it too.
@@ -398,7 +497,17 @@ export function createSourceGlyphFont({ output, PDFLib, copier, dictionary, byte
         if (codes) pieces.push(PDFHexString.of(codes));
         codes = "";
       };
-      const addCode = (glyph) => { codes += glyph.code.toString(16).padStart(bytesPerCode * 2, "0"); };
+      const hex = (code) => code.toString(16).padStart(bytesPerCode * 2, "0");
+      const addCode = (glyph) => {
+        codes += hex(glyph.code);
+        if (!glyph.accent) return;
+        // A letter built from a base glyph and an accent moved back over it.
+        // The accent is one more glyph followed by the character spacing,
+        // which a letter that keeps its own width takes back.
+        addGap(-glyph.accent.back);
+        codes += hex(glyph.accent.code);
+        if (glyph.accent.after) addGap(glyph.accent.after - spacingGap);
+      };
       const addGap = (units) => {
         flush();
         pieces.push(units);
@@ -411,6 +520,11 @@ export function createSourceGlyphFont({ output, PDFLib, copier, dictionary, byte
           else addGap(spaceAdvance + spacingGap);
         }
         if (index === words.length - 1) return;
+        const gap = gapAfterWord(spaceGaps, index, characterSpacing, size);
+        if (gap !== null) {
+          addGap(gap);
+          return;
+        }
         // The space between two words: the font's own space if it has one, with any extra after it.
         if (spaceGlyph && spaceGlyph.code < maximumCode) {
           addCode(spaceGlyph);

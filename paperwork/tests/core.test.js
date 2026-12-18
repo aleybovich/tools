@@ -14,6 +14,7 @@ import {
   sourceBounds,
   wrapTextLines,
 } from "../lib/pdf-edit-core.js";
+import { restoreEditMapObjects } from "../src/pdf/edit-map.js";
 
 /** A monospace "font": every character is 10 units wide. */
 const measure = (text) => text.length * 10;
@@ -107,6 +108,15 @@ test("a paragraph is letter-spaced only when all of its lines are", () => {
   assert.equal(opposite[0].letterSpacing, undefined);
 });
 
+test("gaps left between words stay with their line of a paragraph", () => {
+  const [paragraph] = groupTextObjectsIntoParagraphs([
+    textRun("This is the first line of a paragraph", 100, { spaceGaps: [null, 0.9, null, null, null, null, null] }),
+    textRun("and this is the second line of it", 114),
+  ]);
+  assert.equal(paragraph.spaceGaps, undefined);
+  assert.deepEqual(paragraph.paragraphLines.map((line) => line.spaceGaps), [[null, 0.9, null, null, null, null, null], undefined]);
+});
+
 test("lines in different typography or in table rows stay separate", () => {
   const differentColor = groupTextObjectsIntoParagraphs([
     textRun("This is the first line of a paragraph", 100),
@@ -174,4 +184,20 @@ test("deleted covers and deleted or empty text do not count", () => {
   const deleted = { type: "pdfText", page: 0, x: 0, y: 30, w: 100, h: 10, text: "gone", deleted: true };
   const blank = { type: "text", page: 0, x: 0, y: 60, w: 100, h: 10, text: "   " };
   assert.deepEqual(collectVisibleTextObjects([text, removedCover, deleted, blank]), [text]);
+});
+
+test("a saved piece that detection reads as part of a longer run is not restored twice", () => {
+  const detected = textRun("Tran Thi Hong, born 1990", 100, { x: 50, w: 240 });
+  const savedPiece = (text, x, w) => ({ type: "text", page: 0, x, y: 100, w, h: 14, text, fontSize: 12 });
+  const editMap = {
+    version: 3,
+    objects: [
+      savedPiece("Tran Thi Ho", 50, 110),
+      savedPiece("ng, born 1990", 160, 130),
+      savedPiece("Elsewhere", 50, 140),
+    ],
+  };
+  const restored = restoreEditMapObjects(editMap, [detected], 0, { width: 600, height: 800 });
+  // The run holds both pieces; only the text detection did not find comes back.
+  assert.deepEqual(restored.map((object) => object.text), ["Tran Thi Hong, born 1990", "Elsewhere"]);
 });

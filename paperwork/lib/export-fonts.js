@@ -24,7 +24,7 @@
  */
 
 import { cleanPdfFontName, genericFontFamily, installedFontName, isStandardFontName, normalizedFontKey } from "./fonts.js";
-import { advanceUnits, createTextPainter, wordGapUnits } from "./pdf-text.js";
+import { advanceUnits, createTextPainter, gapAfterWord, wordGapUnits } from "./pdf-text.js";
 import { createSourceGlyphFont, decodedFontName, fontIdentityKey } from "./source-fonts.js";
 
 const REPLACEMENT_CHARACTER = "?";
@@ -202,19 +202,26 @@ function pdfLibFont(font, kind, hasCharacter, paintText) {
      * `wordSpacing` widens every space by that many points, and
      * `characterSpacing` is added after every character.
      */
-    drawText(pdfPage, text, { x = 0, y = 0, size, color, opacity = 1, wordSpacing = 0, characterSpacing = 0 }) {
+    drawText(pdfPage, text, {
+      x = 0, y = 0, size, color, opacity = 1, wordSpacing = 0, characterSpacing = 0, spaceGaps,
+    }) {
       const line = drawable(text);
       if (!line) return;
       const wordGap = wordGapUnits(wordSpacing, size);
       const pieces = [];
-      if (wordGap || !hasSpace) {
+      if (wordGap || !hasSpace || spaceGaps) {
         // Each word goes out with the space after it (or a gap in its place), followed by the extra gap.
         const words = line.split(" ");
         words.forEach((word, index) => {
           const last = index === words.length - 1;
-          const shown = last || !hasSpace ? word : `${word} `;
+          const ownGap = last ? null : gapAfterWord(spaceGaps, index, characterSpacing, size);
+          const shown = last || !hasSpace || ownGap !== null ? word : `${word} `;
           if (shown) pieces.push(font.encodeText(shown));
           if (last) return;
+          if (ownGap !== null) {
+            pieces.push(ownGap);
+            return;
+          }
           // A gap standing for a space also takes the spacing a space glyph would get.
           const gap = wordGap + (hasSpace ? 0 : MISSING_SPACE_ADVANCE + advanceUnits(characterSpacing, size));
           if (gap) pieces.push(gap);

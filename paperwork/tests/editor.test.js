@@ -185,3 +185,28 @@ test("removing a table row moves the paragraphs below it, lines included", () =>
     state.objects = [];
   }
 });
+
+test("gaps between words survive a project, malformed ones do not", () => {
+  const line = { text: "a b c", x: 1, y: 1, w: 5, h: 10 };
+  const object = (spaceGaps) => sanitizeProjectObject({
+    id: "gaps",
+    type: "pdfText",
+    page: 0,
+    x: 1,
+    y: 1,
+    w: 10,
+    h: 10,
+    text: "a b c",
+    fontSize: 12,
+    spaceGaps,
+    paragraphLines: [{ ...line, spaceGaps }],
+  }, 1);
+  const kept = object([0.5, null]);
+  assert.deepEqual(kept.spaceGaps, [0.5, null]);
+  assert.deepEqual(kept.paragraphLines[0].spaceGaps, [0.5, null]);
+  for (const malformed of [[null, null], ["x"], "0.5", [Infinity]]) {
+    const dropped = object(malformed);
+    assert.equal(dropped.spaceGaps, undefined);
+    assert.equal(dropped.paragraphLines[0].spaceGaps, undefined);
+  }
+});

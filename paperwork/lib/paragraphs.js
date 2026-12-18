@@ -125,6 +125,8 @@ function mergeParagraphObjects(objects, lineHeight) {
   return {
     ...first,
     letterSpacing,
+    // The gaps of each line stay with that line.
+    spaceGaps: undefined,
     x: left,
     y: top,
     w: right - left,
@@ -144,6 +146,7 @@ function mergeParagraphObjects(objects, lineHeight) {
       ...sourceBounds(object),
       baseline: baselineOf(object),
       ...(Number(object.letterSpacing) ? { letterSpacing: Number(object.letterSpacing) } : {}),
+      ...(object.spaceGaps ? { spaceGaps: object.spaceGaps } : {}),
     })),
   };
 }

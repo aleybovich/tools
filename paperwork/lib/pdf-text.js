@@ -48,6 +48,20 @@ export function createTextPainter(output, PDFLib) {
   };
 }
 
+/**
+ * The advance, in thousandths of the font size, that stands in for the space
+ * after word `index` when `spaceGaps` gives that space a width of its own: a
+ * gap the source left between words without painting a space, in ems from
+ * the end of one word to the start of the next. Character spacing already
+ * follows the last letter, so it is part of that width. Null for an
+ * ordinary space.
+ */
+export function gapAfterWord(spaceGaps, index, characterSpacing, size) {
+  const gap = spaceGaps?.[index];
+  if (!Number.isFinite(gap)) return null;
+  return gap * 1000 - advanceUnits(characterSpacing, size);
+}
+
 /** An advance given in points, in thousandths of the font size. */
 export const advanceUnits = (points, size) => (points && size > 0 ? points * 1000 / size : 0);
 

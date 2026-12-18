@@ -138,6 +138,21 @@ test("word spacing is written as gaps after the spaces, in every kind of font", 
   assert.deepEqual(shown, ["<> -200 <> -200 <>", "<> -150 <>", "<>"]);
 });
 
+test("gaps the source left between words replace the space, in every kind of font", async () => {
+  const { output, resolveFont } = await resolverWith();
+  const page = output.addPage([300, 100]);
+  for (const text of ["one two three", "раз два три"]) {
+    const { font } = await resolveFont({ type: "text", fontFamily: "Helvetica" }, text);
+    font.drawText(page, text, { x: 10, y: 50, size: 10, color: PDFLib.rgb(0, 0, 0), spaceGaps: [0.8, null] });
+  }
+  const saved = await PDFLib.PDFDocument.load(await output.save({ useObjectStreams: false }));
+  const shown = [...streamContents(saved).find((content) => content.includes(" TJ")).matchAll(/\[(.*)\] TJ/g)]
+    .map(([, operands]) => operands.replace(/<[0-9A-F]+>/gi, "<>").trim());
+  // 0.8 em after the first word, written negated; the second space stays a
+  // space, in a string of its own with the word after it.
+  assert.deepEqual(shown, ["<> -800 <> <>", "<> -800 <> <>"]);
+});
+
 test("letter spacing is set for one line of text and set back after it", async () => {
   const { output, resolveFont } = await resolverWith();
   const page = output.addPage([300, 100]);

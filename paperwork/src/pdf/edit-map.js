@@ -108,6 +108,11 @@ function centerIsInside(object, box) {
     && centerY <= box.y + box.h + POSITION_TOLERANCE;
 }
 
+/** Whether the centre of `box` lies inside `object`'s box. */
+function boxCenterIsInside(box, object) {
+  return centerIsInside({ x: box.x, y: box.y, w: box.w, h: box.h }, object);
+}
+
 /** Validate one edit-map entry for a page, or return null when it is unusable. */
 function readSavedEntry(saved, editMap, pageIndex, pageSize) {
   if (saved?.page !== pageIndex || saved.type !== "text") return null;
@@ -171,6 +176,15 @@ export function restoreEditMapObjects(editMap, pageObjects, pageIndex, pageSize)
   });
 
   for (const entry of unmatched) {
+    // Detection may read text drawn as several pieces as one run (pieces of
+    // one line in one font, once nothing parts them any more). A piece such a
+    // run contains is there already and must not be restored a second time.
+    const container = detectedText.find((object) => (
+      normalizeWhitespace(object.text).length > entry.normalizedText.length
+      && normalizeWhitespace(object.text).includes(entry.normalizedText)
+      && boxCenterIsInside(entry.box, object)
+    ));
+    if (container) continue;
     const lines = detectedText.filter((object) => (
       !claimed.has(object)
       && centerIsInside(object, entry.box)

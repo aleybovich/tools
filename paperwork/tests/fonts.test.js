@@ -276,3 +276,52 @@ test("a gap standing for a space takes the letter spacing a glyph would get", ()
   assert.deepEqual(page.operators.find((operator) => operator.name === "TJ").args, [["<41>", -360, "<41>"]]);
   assert.deepEqual(page.operators.filter((operator) => operator.name === "Tc").map((operator) => operator.args[0]), [1, 0]);
 });
+
+test("a letter painted as a base glyph with an accent moved back over it is drawn the same way", async () => {
+  const glyph = (unicode, originalCharCode, width) => ({ unicode, originalCharCode, width });
+  const { pdfjsLib, document } = fakePdfJsDocument("ABCDEF+Serif", [
+    // "o" with a combining grave drawn over it, then "n", then "o" on its own.
+    glyph("o", 2, 500), 250, glyph("\u0300", 3, 300), glyph("n", 4, 550), glyph("o", 2, 500),
+    // "Ô" that only ever appears with a mark whose text is not a combining accent.
+    glyph("Ô", 5, 600), 400, glyph("\u001a", 6, 300),
+  ]);
+  const table = (await collectSourceGlyphs(document, pdfjsLib)).get("abcdef+serif");
+  const font = createSourceGlyphFont({
+    output: { context: { register: (object) => ({ ref: object }), obj: (value) => value } },
+    PDFLib: fakePdfLib(),
+    copier: { copy: (dictionary) => dictionary },
+    dictionary: {},
+    bytesPerCode: 1,
+    glyphs: table.glyphs,
+    compatibility: table.compatibility,
+    name: "Test",
+  });
+  const shown = (text) => {
+    const page = fakePage();
+    font.drawText(page, text, { size: 10, color: "black" });
+    return page.operators.find((operator) => operator.name === "TJ").args[0];
+  };
+  // Text extraction composes the accent with its letter; both spellings find the pair.
+  assert.deepEqual(shown("òn"), ["<02>", 250, "<0304>"]);
+  assert.deepEqual(shown("o\u0300n"), ["<02>", 250, "<0304>"]);
+  assert.equal(font.widthOfTextAtSize("òn", 10), (500 - 250 + 300 + 550) / 100);
+  // The letter is still there on its own.
+  assert.deepEqual(shown("on"), ["<0204>"]);
+  // The base glyph's text stands for the whole letter: the accent is drawn
+  // and the pen goes back to the end of the base glyph.
+  assert.deepEqual(shown("Ôn"), ["<05>", 400, "<06>", -100, "<04>"]);
+  assert.equal(font.widthOfTextAtSize("Ôn", 10), (600 + 550) / 100);
+});
+
+test("gaps the source left between words are drawn as they were, others as spaces", () => {
+  const { font } = sourceFont({ a: { code: 65, width: 500 }, " ": { code: 32, width: 250 } });
+  const shown = (options) => {
+    const page = fakePage();
+    font.drawText(page, "a a a", { size: 10, color: "black", ...options });
+    return page.operators.find((operator) => operator.name === "TJ").args[0];
+  };
+  // Half an em after the first word, an ordinary space after the second.
+  assert.deepEqual(shown({ spaceGaps: [0.5, null] }), ["<41>", -500, "<412041>"]);
+  // The gap is measured from the end of the letter, letter spacing included.
+  assert.deepEqual(shown({ spaceGaps: [0.5, null], characterSpacing: 1 }), ["<41>", -400, "<412041>"]);
+});

@@ -136,7 +136,11 @@ Coordinates of objects are in "editor pixels": PDF points × `RENDER_SCALE`
 The libraries are byte-identical to the published packages. To upgrade,
 replace the files; the app relies on PDF.js's `recordOperations`,
 `recordImages`, and `operationsFilter` render options, so check those still
-exist.
+exist. Text detection also works around a PDF.js quirk: its text content
+gives no width to a glyph whose text holds a combining mark, even a whole
+letter written decomposed (see `takenForDiacritic` in
+`src/pdf/text-extraction.js`). If a new version fixes that, remove the
+workaround.
 
 The Noto fonts are cut down to Latin (including Vietnamese), Cyrillic, Greek,
 punctuation, and common symbols, about 250 KB each, and are only downloaded
@@ -184,6 +188,13 @@ each of the eight files.
   spaced so far apart that PDF.js reads every letter as a word of its own
   (roughly a tenth of the font size and up) arrives as separate letters and
   loses the wider gaps between its words.
+- **Accents a PDF draws on top of their letter are kept, not understood.**
+  Some producers (LibreOffice falling back to another font for Vietnamese,
+  say) paint a letter as a base glyph with an accent moved back over it, or
+  give accents text that is not an accent at all. Untouched text is redrawn
+  the same way, but copying such text out of the exported PDF gives what the
+  source gave, and exporting an export of such a file again can shift words
+  of those lines by a few points.
 - **Removing a table row relies on the table's rules.** Where they are not
   recognised (tables printed from a browser, tables without rules) the row
   is guessed from the spacing of the text and can come out too tall or too

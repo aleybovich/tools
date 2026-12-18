@@ -13,6 +13,8 @@ const OBJECT_TYPES = new Set(["text", "pdfText", "whiteout", "image", "pdfImage"
 const MAX_NAME_LENGTH = 200;
 const MAX_TABLE_ROWS = 200;
 const MAX_TABLE_COLUMNS = 50;
+/** Most word gaps one line of text can carry. */
+const MAX_SPACE_GAPS = 2000;
 
 const HEX_COLOR = /^#[0-9a-f]{6}$/i;
 const IMAGE_DATA_URL = /^data:image\/(png|jpe?g|gif|webp|bmp);base64,[a-z0-9+/]+=*$/i;
@@ -32,6 +34,13 @@ function cells(value) {
   ));
 }
 
+/** Gaps between words, in ems, or null for a painted space (see `insertedSpaces` in detection). */
+function spaceGaps(value) {
+  if (!Array.isArray(value) || value.length > MAX_SPACE_GAPS) return undefined;
+  const gaps = value.map((gap) => (gap === null ? null : finiteNumber(gap)));
+  return gaps.every((gap) => gap !== undefined) && gaps.some((gap) => gap !== null) ? gaps : undefined;
+}
+
 function paragraphLines(value) {
   if (!Array.isArray(value)) return undefined;
   const lines = value.map((line) => ({
@@ -42,6 +51,7 @@ function paragraphLines(value) {
     h: finiteNumber(line?.h),
     baseline: finiteNumber(line?.baseline),
     letterSpacing: finiteNumber(line?.letterSpacing),
+    spaceGaps: spaceGaps(line?.spaceGaps),
   }));
   return lines.every((line) => [line.x, line.y, line.w, line.h].every((n) => n !== undefined)) ? lines : undefined;
 }
@@ -71,6 +81,7 @@ const FIELD_VALIDATORS = {
   fontDescent: finiteNumber,
   textScaleX: finiteNumber,
   letterSpacing: finiteNumber,
+  spaceGaps,
   textOpacity: finiteNumber,
   textRotation: finiteNumber,
   lineHeight: finiteNumber,
