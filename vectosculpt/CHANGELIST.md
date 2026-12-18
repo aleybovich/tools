@@ -1,0 +1,140 @@
+# Changelog
+
+## v2.2.0
+
+### Improvements
+
+- **Custom PNG export sizing.** PNG export now includes a **Custom** resolution
+  option in addition to 1×/2×/3×/4×. Choose either a percentage of the current
+  drawing size or enter a custom width and height in pixels, with a live output
+  size preview before download.
+
+## v2.1.1
+
+### Fixes
+
+- **Smooth node editing when zoomed way in.** Dragging a node or its control
+  point at very high zoom (around 10,000%) no longer jumps in coarse steps as if
+  grid-snap were on — points now move smoothly and stay exactly where you drop
+  them. The editing precision now scales with the zoom level.
+- **Steadier zoom-to-fit.** Fitting the drawing to the view now lands in the
+  right place the first time, accounting for the floating toolbar.
+
+### Improvements
+
+- **Turbo zoom.** Hold **Shift** while you pinch (or **Shift + Ctrl** and scroll)
+  to zoom much faster, and it ramps up the deeper you're already zoomed — so
+  reaching extreme magnifications like 10,000% takes only a few flicks instead of
+  dozens. Regular pinch still zooms at the fine, steady rate for precise framing.
+- **Keep or discard when starting a new image.** Clicking New now asks whether
+  to keep the current drawing in your Saved Images or discard it, instead of a
+  plain browser prompt — so you don't lose work by accident.
+- **Shift-click layers to multi-select.** Shift-click rows in the Layers list to
+  add or remove them from a selection, just like shift-clicking shapes on the
+  canvas.
+- **Consistent in-app dialogs.** Confirmations and alerts now use the app's own
+  styled dialog instead of the browser's, and dismiss with Esc or a click
+  outside.
+
+## v2.1.0
+
+### New drawing toolbar and tools
+
+- **Floating draw toolbar.** The drawing tools now live in a compact vertical
+  toolbar that floats next to the left edge of your canvas, so they're always a
+  short mouse move away. 
+- **Hand-drawn tool icons.** Each drawing tool now shows an icon of the actual
+  shape it draws — a real ellipse, circle, rectangle, arc, line and path — and
+  a label floats in when you hover over it.
+- **New Line tool.** Draw a straight segment with two clicks. Snap its end onto
+  another line and the two automatically join into a single editable path.
+- **New Ellipse tool.** Click to set the centre, move the mouse to size it, then
+  click again — just like the Circle tool.
+- **Rectangle and Circle now draw the same way as everything else.** Click once
+  to start, move to size the shape with a live preview, then click again to
+  place it — no more dropping a fixed-size shape you have to resize afterwards.
+  Press Esc to cancel mid-draw.
+- **Preset shapes tidied up.** The ready-made shapes in the Vector Creator
+  Toolbox are now a compact row of icons.
+
+### Zoom & navigation
+
+- **Zoom in as far as you need.** The old 500% limit is gone — you can now
+  magnify a drawing enough to see and edit even the tiniest details and their
+  nodes. The maximum adapts to the drawing so small artwork zooms further.
+- **Smoother zooming.** Each scroll or +/− click now changes zoom by a
+  consistent amount whether you're at 50% or 5000%.
+- **Selecting a layer scrolls it into view.** Picking a shape on the canvas
+  now brings its row into view in the Layers list; selecting the canvas
+  scrolls back up to the pinned Canvas row.
+
+### Fixes
+
+- **Selection highlights stay crisp when zoomed in.** The green selection
+  outline, the selected-node marker, and the other on-canvas guides no longer
+  balloon into thick blobs at high zoom — they stay a constant size like the
+  node dots.
+- **Scroll the Saved Images panel.** You can now scroll the saved-images list
+  with the mouse wheel or touchpad, not just by dragging the scrollbar.
+
+## v2.0.3
+
+### Bug fixes and new features:
+
+- **Close shapes with the Arc tool.** Draw a line, then draw an arc from one of
+  its ends to the other, and the two now merge into a single filled shape you
+  can select and fill — not just two overlapping strokes.
+- **Clearer snapping while closing a shape.** The point you're about to connect
+  to now highlights as you approach it, including your own starting point when
+  closing a shape such as a triangle.
+- **Draw arcs continuously.** The Arc tool now chains arc after arc in one path just like the Line tool. Click the first point to close it into a filled shape, or press Esc or Enter to finish.
+- **Snap and join points in any mode.** In both Pointer and Node Sculptor modes, drag a point — or a whole element — so its endpoint meets another point, and it snaps into place when you release. Two open paths joined this way merge into one, and if they enclose an area they become a filled shape. Meeting a rectangle, circle, or ellipse simply aligns the point.
+- **Convert a shape to a path.** Right-click a filled rectangle, circle, or ellipse and choose Convert to Path to edit it point by point.
+- **Delete a segment.** In Node Sculptor, double-click a segment and press Delete to remove it. Deleting an edge of a filled shape opens it back into a line, drawn in the shape's fill colour so it stays visible.
+- **Clearer selection when deleting.** Clicking a shape's body now clears any selected node, so Delete removes the whole object rather than just the point.
+- **Simpler node deletion.** Deleting a node no longer leaves behind stray invisible points, and deleting a node from a single-segment line removes the whole line instead of showing a warning.
+- **Fixed: Right-click menu closes anywhere.** The context menu now dismisses when you click anywhere on the canvas, like a normal menu.
+- **Fixed: Code panel stays in sync.** The Raw Code view now clears the moment you delete the selected element, instead of showing its leftover markup.
+
+## v2.0.2
+
+- **Canvas shows in layers list** In case the SVG image covers the canvas fully, you can select the canvas from the layers list (always the top item)
+- **Clearing the canvas** You can now clear the canvas by selecting it and pressing `Delete` button
+
+## v2.0.1
+
+- **Steadier node handles.** Editing points now stay the same size on screen no
+  matter how far you zoom in or out.
+- **Clearer cursors.** The pointer shows a finger when hovering a node and a
+  crosshair while you drag one.
+
+## v2.0.0
+
+### Significant performance improvements
+
+- **Big, detailed drawings are fast now.** Complex SVGs with lots of layers and
+  thousands of points open in a fraction of the time they used to.
+- **Smooth node editing.** Dragging points and handles no longer stutters, even
+  on very detailed shapes.
+- **Snappy layers panel.** Scrolling and selecting stays quick with thousands of
+  layers.
+- **Faster tools.** Switching to the Line and Arc tools and snapping to existing
+  points is noticeably quicker.
+
+## v1.1.0
+
+- **Autosave & restore** — your work is now saved automatically to the browser
+  (IndexedDB) and can be reopened from **Open Saved**.
+- **Light / dark theme toggle** with persistence across sessions.
+- Fixed layer selection so clicking a layer reliably selects the right shape.
+- Fixed dragging of nodes on restored images.
+
+## v1.0.0
+
+- First public release of VectoSculpt Studio Pro.
+- Full SVG path editing with an absolute-coordinate path engine.
+- Pointer, Node Sculptor and Draw (Line / Arc / Rectangle / Circle) tools.
+- Vector Creator Toolbox with ready-made shapes.
+- Properties panel: fill, stroke, dash, opacity and rotation.
+- Raw XML code editor for direct SVG editing.
+- Full-snapshot undo / redo, pan & zoom, and SVG / PNG export.

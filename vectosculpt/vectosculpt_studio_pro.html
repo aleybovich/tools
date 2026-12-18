@@ -1,0 +1,671 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>VectoSculpt Studio - Pro Vector Editor</title>
+    <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='7' fill='%2310b981'/%3E%3Cpath d='M9 22c3-8 4-13 7-13 2 0 2 4 0 4-3 0-4-9 1-9 4 0 4 6 1 8' fill='none' stroke='%2309090b' stroke-width='2.2' stroke-linecap='round'/%3E%3C/svg%3E">
+    <script src="assets/js/tailwind/3.4.17/tailwind.js"></script>
+    <script src="assets/js/marked/12.0.0/marked.min.js"></script>
+    <link href="assets/css/font-awesome/6.4.0/all.min.css" rel="stylesheet">
+    <link href="vs.css" rel="stylesheet">
+    <script>
+        // Apply the saved theme before first paint so there's no flash of the
+        // wrong colors. Default is light; dark is remembered once chosen.
+        (function () {
+            try {
+                var t = localStorage.getItem('vs_theme') === 'dark' ? 'dark' : 'light';
+                document.documentElement.classList.add('theme-' + t);
+            } catch (_) {
+                document.documentElement.classList.add('theme-light');
+            }
+        })();
+    </script>
+</head>
+<body class="bg-zinc-950 text-zinc-100 overflow-hidden h-screen flex flex-col">
+
+    <!-- Help Modal (non-technical guide, rendered from Markdown) -->
+    <div id="help-modal" class="hidden fixed inset-0 bg-black/60 backdrop-blur-sm flex items-center justify-center z-[100] p-4" onclick="if(event.target===this)closeHelp()">
+        <div class="bg-zinc-900 border border-zinc-800 rounded-xl w-full max-w-2xl max-h-[88vh] flex flex-col shadow-2xl animate-in fade-in zoom-in-95 duration-200">
+            <div class="flex items-center justify-between px-5 py-4 border-b border-zinc-800 shrink-0">
+                <div class="flex items-center gap-2.5">
+                    <div class="h-8 w-8 rounded-lg bg-emerald-500/10 flex items-center justify-center border border-emerald-500/20 text-emerald-400">
+                        <i class="fa-solid fa-circle-question text-sm"></i>
+                    </div>
+                    <div>
+                        <h3 class="text-sm font-semibold text-zinc-100">Help &amp; Guide</h3>
+                        <p class="text-[11px] text-zinc-500">How to use VectoSculpt, in plain language</p>
+                    </div>
+                </div>
+                <button onclick="closeHelp()" class="w-8 h-8 rounded-lg text-zinc-500 hover:text-zinc-100 hover:bg-zinc-800 transition flex items-center justify-center">
+                    <i class="fa-solid fa-xmark"></i>
+                </button>
+            </div>
+            <div id="help-content" class="help-prose overflow-y-auto px-6 py-5"></div>
+        </div>
+    </div>
+
+    <!-- Generic dialog (notifications & questions) — configured & shown by showDialog() in vs.js -->
+    <div id="app-dialog" class="hidden fixed inset-0 bg-black/60 backdrop-blur-sm flex items-center justify-center z-[100] transition-opacity duration-300">
+        <div class="bg-zinc-900 border border-zinc-800 rounded-xl p-5 max-w-sm w-full mx-4 shadow-2xl animate-in fade-in zoom-in-95 duration-200">
+            <div class="flex items-start gap-3.5">
+                <div id="app-dialog-icon" class="h-10 w-10 rounded-lg flex items-center justify-center shrink-0 border"></div>
+                <div>
+                    <h3 id="app-dialog-title" class="text-sm font-semibold text-zinc-100"></h3>
+                    <p id="app-dialog-message" class="text-xs text-zinc-400 mt-1 leading-relaxed"></p>
+                </div>
+            </div>
+            <div id="app-dialog-buttons" class="mt-5 flex justify-end gap-2"></div>
+        </div>
+    </div>
+
+    <!-- Export Modal (format + PNG rasterization options) -->
+    <div id="export-modal" class="hidden fixed inset-0 bg-black/60 backdrop-blur-sm flex items-center justify-center z-[100] transition-opacity duration-300" onclick="if(event.target===this)closeExportModal()">
+        <div class="bg-zinc-900 border border-zinc-800 rounded-xl p-5 max-w-sm w-full mx-4 shadow-2xl animate-in fade-in zoom-in-95 duration-200">
+            <div class="flex items-start gap-3.5">
+                <div class="h-10 w-10 rounded-lg bg-emerald-500/10 flex items-center justify-center shrink-0 border border-emerald-500/20 text-emerald-500">
+                    <i class="fa-solid fa-cloud-arrow-down text-lg"></i>
+                </div>
+                <div>
+                    <h3 class="text-sm font-semibold text-zinc-100">Export Drawing</h3>
+                    <p class="text-xs text-zinc-400 mt-1 leading-relaxed">Pick a format, then download your artwork.</p>
+                </div>
+            </div>
+
+            <!-- Format selector -->
+            <div class="mt-4">
+                <label class="text-[11px] font-semibold uppercase tracking-wide text-zinc-500">Format</label>
+                <div class="mt-1.5 grid grid-cols-2 gap-2">
+                    <button data-fmt="svg" class="export-fmt-btn px-3 py-2 text-xs font-semibold rounded-lg border transition flex items-center justify-center gap-1.5">
+                        <i class="fa-solid fa-bezier-curve"></i> SVG
+                    </button>
+                    <button data-fmt="png" class="export-fmt-btn px-3 py-2 text-xs font-semibold rounded-lg border transition flex items-center justify-center gap-1.5">
+                        <i class="fa-solid fa-image"></i> PNG
+                    </button>
+                </div>
+            </div>
+
+            <!-- SVG note -->
+            <p id="export-svg-note" class="mt-3 text-[11px] text-zinc-500 leading-relaxed hidden">
+                Vector format — infinitely scalable, editable, and resolution-independent.
+            </p>
+
+            <!-- PNG options -->
+            <div id="export-png-options" class="mt-4 space-y-4 hidden">
+                <!-- Resolution -->
+                <div>
+                    <label class="text-[11px] font-semibold uppercase tracking-wide text-zinc-500">Resolution</label>
+                    <div class="mt-1.5 grid grid-cols-5 gap-2">
+                        <button data-scale="1" class="export-scale-btn px-2 py-1.5 text-xs font-semibold rounded-lg border transition">1×</button>
+                        <button data-scale="2" class="export-scale-btn px-2 py-1.5 text-xs font-semibold rounded-lg border transition">2×</button>
+                        <button data-scale="3" class="export-scale-btn px-2 py-1.5 text-xs font-semibold rounded-lg border transition">3×</button>
+                        <button data-scale="4" class="export-scale-btn px-2 py-1.5 text-xs font-semibold rounded-lg border transition">4×</button>
+                        <button data-scale="custom" class="export-scale-btn px-2 py-1.5 text-xs font-semibold rounded-lg border transition">Custom</button>
+                    </div>
+                    <div id="export-custom-size" class="mt-2.5 p-2.5 rounded-lg border border-zinc-800 bg-zinc-950/40 space-y-2.5 hidden">
+                        <div class="grid grid-cols-2 gap-2">
+                            <button data-custom-mode="percent" class="export-custom-mode-btn px-2 py-1.5 text-xs font-semibold rounded-lg border transition">% of current</button>
+                            <button data-custom-mode="size" class="export-custom-mode-btn px-2 py-1.5 text-xs font-semibold rounded-lg border transition">Width / Height</button>
+                        </div>
+                        <div id="export-custom-percent-row" class="hidden">
+                            <label for="export-custom-percent" class="text-[11px] text-zinc-400">Percent</label>
+                            <input id="export-custom-percent" type="number" min="1" step="1" value="100" class="mt-1 w-full bg-zinc-950/80 border border-zinc-800 rounded px-2 py-1.5 text-xs font-mono text-zinc-200 focus:outline-none focus:border-emerald-500" placeholder="100">
+                        </div>
+                        <div id="export-custom-dims-row" class="hidden grid grid-cols-2 gap-2">
+                            <div>
+                                <label for="export-custom-width" class="text-[11px] text-zinc-400">Width (px)</label>
+                                <input id="export-custom-width" type="number" min="1" step="1" class="mt-1 w-full bg-zinc-950/80 border border-zinc-800 rounded px-2 py-1.5 text-xs font-mono text-zinc-200 focus:outline-none focus:border-emerald-500" placeholder="auto">
+                            </div>
+                            <div>
+                                <label for="export-custom-height" class="text-[11px] text-zinc-400">Height (px)</label>
+                                <input id="export-custom-height" type="number" min="1" step="1" class="mt-1 w-full bg-zinc-950/80 border border-zinc-800 rounded px-2 py-1.5 text-xs font-mono text-zinc-200 focus:outline-none focus:border-emerald-500" placeholder="auto">
+                            </div>
+                        </div>
+                    </div>
+                    <p class="mt-1.5 text-[11px] text-zinc-500">Output size: <span id="export-size-label" class="font-mono text-zinc-300">—</span> px</p>
+                </div>
+                <!-- Background -->
+                <div>
+                    <label class="text-[11px] font-semibold uppercase tracking-wide text-zinc-500">Background</label>
+                    <div class="mt-1.5 grid grid-cols-2 gap-2">
+                        <button data-bg="transparent" class="export-bg-btn px-3 py-2 text-xs font-semibold rounded-lg border transition flex items-center justify-center gap-1.5">
+                            <i class="fa-solid fa-border-none"></i> Transparent
+                        </button>
+                        <button data-bg="color" class="export-bg-btn px-3 py-2 text-xs font-semibold rounded-lg border transition flex items-center justify-center gap-1.5">
+                            <i class="fa-solid fa-fill-drip"></i> Color
+                        </button>
+                    </div>
+                    <div id="export-bg-color-row" class="mt-2 flex items-center gap-2 hidden">
+                        <input id="export-bg-color" type="color" value="#ffffff" class="h-8 w-10 rounded border border-zinc-700 bg-zinc-950 cursor-pointer">
+                        <input id="export-bg-color-text" type="text" value="#FFFFFF" class="flex-1 bg-zinc-950/80 border border-zinc-800 rounded px-2 py-1.5 text-xs font-mono text-zinc-200 focus:outline-none focus:border-emerald-500">
+                    </div>
+                </div>
+            </div>
+
+            <div class="mt-5 flex justify-end gap-2">
+                <button onclick="closeExportModal()" class="px-4 py-2 bg-zinc-800 hover:bg-zinc-700 text-zinc-200 text-xs font-semibold rounded-lg transition">
+                    Cancel
+                </button>
+                <button id="export-confirm" class="px-4 py-2 bg-emerald-500 hover:bg-emerald-400 text-zinc-950 text-xs font-semibold rounded-lg transition flex items-center gap-1.5">
+                    <i class="fa-solid fa-download"></i> Download
+                </button>
+            </div>
+        </div>
+    </div>
+
+    <!-- Cheat Sheet Modal (Shortcuts & Mouse reference) -->
+    <div id="cheatsheet-modal" class="hidden fixed inset-0 bg-black/60 backdrop-blur-sm flex items-center justify-center z-[100] p-4" onclick="if(event.target===this)closeCheatSheet()">
+        <div class="bg-zinc-900 border border-zinc-800 rounded-xl w-full max-w-4xl max-h-[88vh] flex flex-col shadow-2xl animate-in fade-in zoom-in-95 duration-200">
+            <div class="flex items-center justify-between px-5 py-4 border-b border-zinc-800 shrink-0">
+                <div class="flex items-center gap-2.5">
+                    <div class="h-8 w-8 rounded-lg bg-emerald-500/10 flex items-center justify-center border border-emerald-500/20 text-emerald-400">
+                        <i class="fa-solid fa-keyboard text-sm"></i>
+                    </div>
+                    <div>
+                        <h3 class="text-sm font-semibold text-zinc-100">Cheat Sheet</h3>
+                        <p class="text-[11px] text-zinc-500">Keyboard shortcuts &amp; mouse actions</p>
+                    </div>
+                </div>
+                <button onclick="closeCheatSheet()" class="w-8 h-8 rounded-lg text-zinc-500 hover:text-zinc-100 hover:bg-zinc-800 transition flex items-center justify-center">
+                    <i class="fa-solid fa-xmark"></i>
+                </button>
+            </div>
+            <div class="overflow-y-auto px-5 py-4 space-y-6 text-xs">
+
+                <!-- Select & move -->
+                <section>
+                    <h4 class="cheat-h"><i class="fa-solid fa-arrow-pointer"></i> Select &amp; move <span class="text-zinc-600 normal-case font-medium tracking-normal">(Pointer tool)</span></h4>
+                    <div class="cheat-table-wrap"><table class="cheat-table">
+                        <thead><tr><th>Action</th><th>Mouse / Keyboard</th><th>Touchpad</th></tr></thead>
+                        <tbody>
+                            <tr><td>Select a shape</td><td>Click it, or a layer in the left list</td><td>Tap</td></tr>
+                            <tr><td>Add / remove from selection</td><td><kbd class="cheat-kbd">Shift</kbd> + Click</td><td>Shift + Tap</td></tr>
+                            <tr><td>Select several at once (marquee)</td><td>Drag across empty canvas</td><td>Drag</td></tr>
+                            <tr><td>Select the canvas / artboard</td><td>Click empty canvas</td><td>Tap</td></tr>
+                            <tr><td>Deselect everything</td><td>Click grey area outside, or <kbd class="cheat-kbd">Esc</kbd></td><td>Tap / Esc</td></tr>
+                            <tr><td>Move a shape or group</td><td>Drag a selected shape</td><td>Drag</td></tr>
+                            <tr><td>Nudge by 1&nbsp;px / 10&nbsp;px</td><td><kbd class="cheat-kbd">Arrows</kbd> / <kbd class="cheat-kbd">Shift</kbd> + Arrows</td><td>—</td></tr>
+                            <tr><td>Scale the selection (up = bigger)</td><td><kbd class="cheat-kbd">Alt</kbd> + scroll</td><td>Alt + two-finger scroll</td></tr>
+                        </tbody>
+                    </table></div>
+                </section>
+
+                <!-- Edit & organise -->
+                <section>
+                    <h4 class="cheat-h"><i class="fa-solid fa-sliders"></i> Edit &amp; organise</h4>
+                    <div class="cheat-table-wrap"><table class="cheat-table">
+                        <thead><tr><th>Action</th><th>Mouse / Keyboard</th><th>Touchpad</th></tr></thead>
+                        <tbody>
+                            <tr><td>Delete node / shape / selection</td><td><kbd class="cheat-kbd">Delete</kbd> or <kbd class="cheat-kbd">Backspace</kbd></td><td>—</td></tr>
+                            <tr><td>Undo</td><td><kbd class="cheat-kbd">Ctrl / ⌘ + Z</kbd></td><td>—</td></tr>
+                            <tr><td>Redo</td><td><kbd class="cheat-kbd">Ctrl / ⌘ + Shift + Z</kbd> or <kbd class="cheat-kbd">Ctrl / ⌘ + Y</kbd></td><td>—</td></tr>
+                            <tr><td>Duplicate · reorder · delete</td><td>Right-click a shape → menu</td><td>Two-finger tap → menu</td></tr>
+                            <tr><td>Fill / stroke / opacity / rotation</td><td>Properties panel (right)</td><td>Tap / drag</td></tr>
+                            <tr><td>Edit the raw SVG code</td><td>Raw Code tab → edit → <kbd class="cheat-kbd">Ctrl / ⌘ + S</kbd> (or Apply)</td><td>—</td></tr>
+                            <tr><td>Show / hide a layer</td><td>Eye icon on the layer row</td><td>Tap</td></tr>
+                        </tbody>
+                    </table></div>
+                </section>
+
+                <!-- Node Sculptor -->
+                <section>
+                    <h4 class="cheat-h"><i class="fa-solid fa-circle-nodes"></i> Node Sculptor <span class="text-zinc-600 normal-case font-medium tracking-normal">(edit points)</span></h4>
+                    <div class="cheat-table-wrap"><table class="cheat-table">
+                        <thead><tr><th>Action</th><th>Mouse / Keyboard</th><th>Touchpad</th></tr></thead>
+                        <tbody>
+                            <tr><td>Move a point</td><td>Drag a red dot</td><td>Drag</td></tr>
+                            <tr><td>Bend a curve (or turn a line into one)</td><td>Drag a blue dot</td><td>Drag</td></tr>
+                            <tr><td>Resize an arc (stays circular)</td><td>Drag the amber ◆ diamond</td><td>Drag</td></tr>
+                            <tr><td>Select a segment &amp; change its type</td><td>Double-click the segment</td><td>Double-tap</td></tr>
+                            <tr><td>Add a point on a straight line</td><td>Double-click the line <span class="text-zinc-600">(Pointer tool)</span></td><td>Double-tap</td></tr>
+                            <tr><td>Delete a point</td><td>Select it, then <kbd class="cheat-kbd">Delete</kbd></td><td>—</td></tr>
+                        </tbody>
+                    </table></div>
+                </section>
+
+                <!-- Draw new shapes -->
+                <section>
+                    <h4 class="cheat-h"><i class="fa-solid fa-pen-nib"></i> Draw new shapes <span class="text-zinc-600 normal-case font-medium tracking-normal">(toolbar by the canvas)</span></h4>
+                    <div class="cheat-table-wrap"><table class="cheat-table">
+                        <thead><tr><th>Action</th><th>Mouse / Keyboard</th><th>Touchpad</th></tr></thead>
+                        <tbody>
+                            <tr><td>Path — place points</td><td>Click each point; <kbd class="cheat-kbd">Esc</kbd> / <kbd class="cheat-kbd">Enter</kbd> to finish</td><td>Tap</td></tr>
+                            <tr><td>Close a path into a filled shape</td><td>Click back on the first point</td><td>Tap</td></tr>
+                            <tr><td>Snap / connect to an existing point</td><td>Click the square that appears over a node</td><td>Tap</td></tr>
+                            <tr><td>Line — two clicks</td><td>Click start, then end; snap onto another line to join into a path</td><td>Tap</td></tr>
+                            <tr><td>Arc — two clicks</td><td>Click start, then end</td><td>Tap</td></tr>
+                            <tr><td>Rectangle — two clicks</td><td>Click a corner, then the opposite corner</td><td>Tap</td></tr>
+                            <tr><td>Circle — two clicks</td><td>Click the center, then click to set the radius</td><td>Tap</td></tr>
+                            <tr><td>Ellipse — two clicks</td><td>Click the center, then click to set the size</td><td>Tap</td></tr>
+                        </tbody>
+                    </table></div>
+                </section>
+
+                <!-- View, canvas & files -->
+                <section>
+                    <h4 class="cheat-h"><i class="fa-solid fa-up-down-left-right"></i> View, canvas &amp; files</h4>
+                    <div class="cheat-table-wrap"><table class="cheat-table">
+                        <thead><tr><th>Action</th><th>Mouse / Keyboard</th><th>Touchpad</th></tr></thead>
+                        <tbody>
+                            <tr><td>Pan the view</td><td><kbd class="cheat-kbd">Ctrl / ⌘</kbd> + drag, or middle-mouse drag</td><td>Two-finger scroll</td></tr>
+                            <tr><td>Zoom in / out</td><td><kbd class="cheat-kbd">Ctrl</kbd> + scroll, or the + / − buttons</td><td>Pinch</td></tr>
+                            <tr><td>Turbo zoom (faster, ramps up the deeper you go)</td><td><kbd class="cheat-kbd">Shift</kbd> + <kbd class="cheat-kbd">Ctrl</kbd> + scroll</td><td><kbd class="cheat-kbd">Shift</kbd> + pinch</td></tr>
+                            <tr><td>Fit drawing to view</td><td>The ⤢ button</td><td>Tap</td></tr>
+                            <tr><td>Resize the artboard</td><td>Drag the artboard's square handles</td><td>Drag</td></tr>
+                            <tr><td>New / Open / Export</td><td>Buttons at the top</td><td>Tap</td></tr>
+                            <tr><td>Leaving with unsaved edits</td><td>Browser asks to confirm</td><td>—</td></tr>
+                        </tbody>
+                    </table></div>
+                </section>
+            </div>
+        </div>
+    </div>
+
+    <!-- Custom Context Menu -->
+    <div id="context-menu" class="hidden fixed bg-zinc-900 border border-zinc-800 rounded-lg shadow-2xl py-1 z-50 text-xs w-48 font-sans select-none">
+        <button id="ctx-delete-node" class="hidden w-full text-left px-3 py-2 hover:bg-zinc-800 text-red-400 flex items-center gap-2">
+            <i class="fa-solid fa-trash-can"></i> Delete Selected Node
+        </button>
+        <button id="ctx-delete-element" class="w-full text-left px-3 py-2 hover:bg-zinc-800 text-red-400 flex items-center gap-2">
+            <i class="fa-solid fa-trash"></i> Delete Selected Element
+        </button>
+        <button id="ctx-duplicate-element" class="w-full text-left px-3 py-2 hover:bg-zinc-800 text-zinc-300 flex items-center gap-2">
+            <i class="fa-solid fa-copy"></i> Duplicate Element
+        </button>
+        <button id="ctx-convert-path" class="hidden w-full text-left px-3 py-2 hover:bg-zinc-800 text-zinc-300 flex items-center gap-2">
+            <i class="fa-solid fa-draw-polygon"></i> Convert to Path
+        </button>
+        <div class="h-[1px] bg-zinc-800 my-1"></div>
+        <button id="ctx-bring-front" class="w-full text-left px-3 py-2 hover:bg-zinc-800 text-zinc-300 flex items-center gap-2">
+            <i class="fa-solid fa-arrow-up-wide-short"></i> Bring to Front
+        </button>
+        <button id="ctx-send-back" class="w-full text-left px-3 py-2 hover:bg-zinc-800 text-zinc-300 flex items-center gap-2">
+            <i class="fa-solid fa-arrow-down-wide-short"></i> Send to Back
+        </button>
+    </div>
+
+    <!-- Main Top Header -->
+    <header class="h-14 border-b border-zinc-800 bg-zinc-900/50 backdrop-blur px-4 flex items-center justify-between z-10 shrink-0">
+        <div class="flex items-center gap-3">
+            <div class="h-8 w-8 rounded-lg bg-emerald-500 flex items-center justify-center shadow-lg shadow-emerald-500/20">
+                <i class="fa-solid fa-bezier-curve text-zinc-950 text-sm"></i>
+            </div>
+            <div>
+                <h1 class="text-sm font-semibold tracking-wide">VectoSculpt Studio <span class="text-[9px] bg-zinc-800 text-emerald-400 px-1.5 py-0.5 rounded font-bold ml-1.5 border border-zinc-700/60">PRO</span><span id="app-version" class="text-[10px] text-zinc-500 font-mono ml-1.5"></span></h1>
+                <p class="text-[10px] text-zinc-400">Universal Vector Path & Node Editor</p>
+            </div>
+        </div>
+        
+
+        <!-- Autosave status indicator -->
+        <div id="autosave-indicator" class="hidden text-[10px] text-zinc-500 flex items-center gap-1.5 transition-opacity duration-500 opacity-0">
+            <i id="autosave-icon" class="fa-solid fa-circle-check text-emerald-500"></i>
+            <span id="autosave-label">Saved</span>
+        </div>
+
+        <div class="flex items-center gap-3">
+            <!-- Hidden native file input -->
+            <input type="file" id="svg-import" accept=".svg" class="hidden">
+            <button onclick="openHelp()" class="px-3.5 py-1.5 bg-zinc-800 hover:bg-zinc-700 text-zinc-200 text-xs font-semibold rounded-lg transition flex items-center gap-1.5" title="How to use VectoSculpt">
+                <i class="fa-solid fa-circle-question text-zinc-400"></i> Help
+            </button>
+            <button onclick="openCheatSheet()" class="px-3.5 py-1.5 bg-zinc-800 hover:bg-zinc-700 text-zinc-200 text-xs font-semibold rounded-lg transition flex items-center gap-1.5" title="Show keyboard shortcuts & mouse actions">
+                <i class="fa-solid fa-keyboard text-zinc-400"></i> Cheat Sheet
+            </button>
+            <button id="btn-new-image-top" class="px-3.5 py-1.5 bg-zinc-800 hover:bg-zinc-700 text-zinc-200 text-xs font-semibold rounded-lg transition flex items-center gap-1.5" title="Start a fresh blank artboard">
+                <i class="fa-solid fa-file text-zinc-400"></i> New Image
+            </button>
+            <button id="btn-open-saved-top" class="px-3.5 py-1.5 bg-zinc-800 hover:bg-zinc-700 text-zinc-200 text-xs font-semibold rounded-lg transition flex items-center gap-1.5" title="Open a previously saved image">
+                <i class="fa-solid fa-clock-rotate-left text-amber-400"></i> Open Saved
+            </button>
+            <button onclick="document.getElementById('svg-import').click()" class="px-3.5 py-1.5 bg-zinc-800 hover:bg-zinc-700 text-zinc-200 text-xs font-semibold rounded-lg transition flex items-center gap-1.5">
+                <i class="fa-solid fa-file-import text-zinc-400"></i> Open SVG
+            </button>
+            <button id="btn-export" class="bg-emerald-500 hover:bg-emerald-400 text-zinc-950 text-xs font-semibold px-4 py-1.5 rounded-lg transition shadow-lg shadow-emerald-500/10 flex items-center gap-1.5">
+                <i class="fa-solid fa-cloud-arrow-down"></i> Export
+            </button>
+            <button id="btn-theme-toggle" class="w-8 h-8 rounded-lg bg-zinc-800 hover:bg-zinc-700 text-zinc-300 hover:text-zinc-100 transition flex items-center justify-center shrink-0" title="Switch to dark theme" aria-label="Toggle light / dark theme">
+                <i id="theme-toggle-icon" class="fa-solid fa-moon"></i>
+            </button>
+        </div>
+    </header>
+
+    <!-- Tri-panel Workspace layout -->
+    <main class="flex-1 flex overflow-hidden min-h-0 relative">
+        
+        <!-- Left Panel: Layers / Preset Shapes Generator -->
+        <section id="left-sidebar" class="w-72 border-r border-zinc-800 bg-zinc-900 flex flex-col shrink-0 transition-all duration-300 ease-in-out overflow-hidden">
+            <!-- Shape Spawners (icon-only) -->
+            <div class="p-3 border-b border-zinc-800">
+                <div class="flex items-center justify-between mb-2">
+                    <span class="text-[10px] font-bold text-zinc-400 uppercase tracking-wider">Vector Creator Toolbox</span>
+                    <button id="btn-collapse-left" class="text-zinc-500 hover:text-zinc-200 transition -mr-1 px-1" title="Hide panel">
+                        <i class="fa-solid fa-angles-left text-xs"></i>
+                    </button>
+                </div>
+                <div class="grid grid-cols-6 gap-1.5">
+                    <button onclick="spawnPreset('star')" class="h-9 rounded-md flex items-center justify-center transition text-sm bg-zinc-800/60 hover:bg-zinc-800" title="Star">
+                        <i class="fa-solid fa-star text-amber-400"></i>
+                    </button>
+                    <button onclick="spawnPreset('heart')" class="h-9 rounded-md flex items-center justify-center transition text-sm bg-zinc-800/60 hover:bg-zinc-800" title="Heart">
+                        <i class="fa-solid fa-heart text-rose-500"></i>
+                    </button>
+                    <button onclick="spawnPreset('cloud')" class="h-9 rounded-md flex items-center justify-center transition text-sm bg-zinc-800/60 hover:bg-zinc-800" title="Cloud">
+                        <i class="fa-solid fa-cloud text-sky-400"></i>
+                    </button>
+                    <button onclick="spawnPreset('gear')" class="h-9 rounded-md flex items-center justify-center transition text-sm bg-zinc-800/60 hover:bg-zinc-800" title="Cog">
+                        <i class="fa-solid fa-gear text-zinc-400"></i>
+                    </button>
+                    <button onclick="spawnPreset('speech')" class="h-9 rounded-md flex items-center justify-center transition text-sm bg-zinc-800/60 hover:bg-zinc-800" title="Speech">
+                        <i class="fa-solid fa-comment-dots text-emerald-400"></i>
+                    </button>
+                    <button onclick="spawnPreset('shield')" class="h-9 rounded-md flex items-center justify-center transition text-sm bg-zinc-800/60 hover:bg-zinc-800" title="Shield">
+                        <i class="fa-solid fa-shield-halved text-indigo-400"></i>
+                    </button>
+                </div>
+            </div>
+
+            <!-- Dynamic Layer Headings -->
+            <div class="p-3 border-b border-zinc-800 flex justify-between items-center bg-zinc-950/40">
+                <span class="text-xs font-semibold text-zinc-400 uppercase tracking-wider">Layers / Shapes</span>
+                <span id="layer-count" class="text-[10px] bg-zinc-800 text-zinc-300 px-1.5 py-0.5 rounded-md font-mono">0</span>
+            </div>
+            <!-- Dynamic Element List -->
+            <div id="layer-list" class="flex-1 overflow-y-auto p-2 space-y-1">
+                <!-- Pinned Canvas / Artboard row (always selectable, even when shapes fill the artboard) -->
+                <div id="canvas-layer-row" class="hidden layer-item flex items-center justify-between p-2 rounded-lg text-xs font-medium cursor-pointer transition hover:bg-zinc-800/60 text-zinc-300">
+                    <div class="flex items-center gap-2.5 min-w-0">
+                        <i class="fa-solid fa-vector-square text-[11px] text-emerald-400 w-3.5 text-center shrink-0"></i>
+                        <span class="truncate font-mono text-[11px]">Canvas</span>
+                    </div>
+                    <div class="layer-actions opacity-40 flex items-center gap-1.5">
+                        <span id="canvas-layer-dims" class="text-[9px] text-zinc-600 uppercase font-mono"></span>
+                    </div>
+                </div>
+                <!-- Fallback empty state -->
+                <div id="layers-empty" class="text-center text-zinc-500 text-xs py-8 px-4">
+                    <i class="fa-solid fa-folder-open text-zinc-600 text-lg mb-2 block"></i>
+                    Upload or spawn shapes to inspect layers
+                </div>
+                <div id="layer-items-container" class="space-y-1"></div>
+            </div>
+        </section>
+
+        <!-- Center Workspace Panel -->
+        <section class="flex-1 flex flex-col bg-zinc-950 relative min-w-0">
+            
+            <!-- Floating Restore Sidebar Buttons -->
+            <button id="btn-restore-left" class="hidden absolute left-4 top-16 z-20 bg-zinc-900/95 hover:bg-zinc-850 border border-zinc-800/80 backdrop-blur px-3 py-2 rounded-lg text-xs font-semibold text-zinc-300 hover:text-zinc-100 shadow-2xl transition flex items-center gap-1.5">
+                <i class="fa-solid fa-angles-right"></i> Show Layers
+            </button>
+            <button id="btn-restore-sidebar" class="hidden absolute right-4 top-16 z-20 bg-zinc-900/95 hover:bg-zinc-850 border border-zinc-800/80 backdrop-blur px-3 py-2 rounded-lg text-xs font-semibold text-zinc-300 hover:text-zinc-100 shadow-2xl transition flex items-center gap-1.5">
+                <i class="fa-solid fa-angles-left"></i> Show Properties
+            </button>
+
+            <!-- Quick HUD Editor Toolbar -->
+            <div class="h-12 border-b border-zinc-900 bg-zinc-900/30 px-4 flex items-center justify-between">
+                <div class="flex items-center gap-1.5 overflow-x-auto select-none py-1">
+                    <button id="tool-select" class="px-3 h-8 rounded-lg text-xs font-medium flex items-center gap-1.5 transition shrink-0 bg-emerald-500 text-zinc-950" title="Select and Move active elements">
+                        <i class="fa-solid fa-arrow-pointer"></i> Pointer
+                    </button>
+                    <button id="tool-nodes" class="px-3 h-8 rounded-lg text-xs font-medium flex items-center gap-1.5 transition shrink-0 text-zinc-400 hover:text-zinc-200 hover:bg-zinc-800/50" title="Edit individual paths and vector nodes">
+                        <i class="fa-solid fa-circle-nodes"></i> Node Sculptor
+                    </button>
+                    <div class="w-[1px] h-5 bg-zinc-800 mx-1 shrink-0"></div>
+                    <button id="action-undo" disabled class="w-8 h-8 rounded-lg text-xs flex items-center justify-center transition shrink-0 text-zinc-500 hover:text-zinc-200 hover:bg-zinc-800/50 disabled:opacity-30 disabled:pointer-events-none" title="Undo (Ctrl+Z)">
+                        <i class="fa-solid fa-reply"></i>
+                    </button>
+                    <button id="action-redo" disabled class="w-8 h-8 rounded-lg text-xs flex items-center justify-center transition shrink-0 text-zinc-500 hover:text-zinc-200 hover:bg-zinc-800/50 disabled:opacity-30 disabled:pointer-events-none" title="Redo (Ctrl+Y)">
+                        <i class="fa-solid fa-share"></i>
+                    </button>
+                </div>
+                
+                <!-- Zooming Controllers -->
+                <div class="flex items-center gap-1">
+                    <button id="btn-zoom-out" class="w-8 h-8 rounded-lg text-xs text-zinc-400 hover:text-zinc-100 hover:bg-zinc-800 transition">
+                        <i class="fa-solid fa-magnifying-glass-minus"></i>
+                    </button>
+                    <span id="zoom-text" class="text-[11px] font-mono text-zinc-400 min-w-[40px] text-center">100%</span>
+                    <button id="btn-zoom-in" class="w-8 h-8 rounded-lg text-xs text-zinc-400 hover:text-zinc-100 hover:bg-zinc-800 transition">
+                        <i class="fa-solid fa-magnifying-glass-plus"></i>
+                    </button>
+                    <button id="btn-zoom-fit" class="w-8 h-8 rounded-lg text-xs text-zinc-400 hover:text-zinc-100 hover:bg-zinc-800 transition" title="Fit Content">
+                        <i class="fa-solid fa-expand"></i>
+                    </button>
+                </div>
+            </div>
+
+            <!-- Canvas Viewport Frame -->
+            <div id="viewport-area" class="flex-1 relative overflow-hidden grid-bg flex items-center justify-center select-none">
+
+                <!-- Floating vertical Draw Tools toolbar (anchored to left of the canvas) -->
+                <div id="draw-toolbar" class="hidden absolute left-3 top-3 z-20 flex-col items-stretch gap-1 p-1 bg-zinc-900/95 border border-zinc-800/80 backdrop-blur rounded-xl shadow-2xl select-none">
+                    <button data-draw="draw-path" class="draw-tool-btn w-9 h-9 rounded-lg flex items-center justify-center transition text-sm text-zinc-400 hover:text-zinc-100 hover:bg-zinc-800/70" data-tip="Path" aria-label="Path"></button>
+                    <button data-draw="draw-line" class="draw-tool-btn w-9 h-9 rounded-lg flex items-center justify-center transition text-sm text-zinc-400 hover:text-zinc-100 hover:bg-zinc-800/70" data-tip="Line" aria-label="Line"></button>
+                    <button data-draw="draw-arc" class="draw-tool-btn w-9 h-9 rounded-lg flex items-center justify-center transition text-sm text-zinc-400 hover:text-zinc-100 hover:bg-zinc-800/70" data-tip="Arc" aria-label="Arc"></button>
+                    <button data-draw="draw-rect" class="draw-tool-btn w-9 h-9 rounded-lg flex items-center justify-center transition text-sm text-zinc-400 hover:text-zinc-100 hover:bg-zinc-800/70" data-tip="Rectangle" aria-label="Rectangle"></button>
+                    <button data-draw="draw-circle" class="draw-tool-btn w-9 h-9 rounded-lg flex items-center justify-center transition text-sm text-zinc-400 hover:text-zinc-100 hover:bg-zinc-800/70" data-tip="Circle" aria-label="Circle"></button>
+                    <button data-draw="draw-ellipse" class="draw-tool-btn w-9 h-9 rounded-lg flex items-center justify-center transition text-sm text-zinc-400 hover:text-zinc-100 hover:bg-zinc-800/70" data-tip="Ellipse" aria-label="Ellipse"></button>
+                </div>
+
+                <!-- Mode Notice Ribbon overlay -->
+                <div id="mode-notice-bar" class="hidden absolute top-4 left-1/2 -translate-x-1/2 bg-emerald-500 text-zinc-950 font-semibold pl-4 pr-2 py-1.5 rounded-full text-xs shadow-xl flex items-center gap-2 z-20">
+                    <i class="fa-solid fa-pen-fancy animate-pulse"></i>
+                    <span id="mode-notice-text">Path Tool: click to place points · click an existing node (square) to connect · click the first point or another end to close · Esc/Enter to finish</span>
+                    <button id="mode-notice-dismiss" class="ml-1 px-2 py-0.5 rounded-full bg-black/10 hover:bg-black/25 text-zinc-900/80 hover:text-zinc-900 transition text-[10px] font-bold uppercase tracking-wide shrink-0" title="Don't show tool hints again">Dismiss</button>
+                </div>
+
+                <!-- Drag/Drop overlay helper -->
+                <div id="drag-drop-zone" class="absolute inset-0 border-2 border-dashed border-zinc-700 m-4 rounded-xl flex flex-col items-center justify-center bg-zinc-950/80 backdrop-blur-sm z-20 pointer-events-none transition-all duration-200 opacity-0">
+                    <i class="fa-solid fa-cloud-arrow-up text-4xl text-emerald-400 mb-4 animate-bounce"></i>
+                    <p class="text-sm font-medium text-zinc-200">Drag & Drop your SVG file here</p>
+                    <p class="text-xs text-zinc-500 mt-1">Releases to load workspace immediately</p>
+                </div>
+
+                <!-- Center Landing Splash (Active when no file uploaded) -->
+                <div id="landing-splash" class="absolute z-10 text-center max-w-md px-6 py-8 rounded-2xl bg-zinc-900/80 border border-zinc-800/80 backdrop-blur shadow-2xl">
+                    <i class="fa-solid fa-bezier-curve text-3xl text-emerald-500 mb-3"></i>
+                    <h3 class="text-sm font-semibold text-zinc-200">Start Sculpting</h3>
+                    <p class="text-xs text-zinc-400 mt-1.5 mb-5 leading-relaxed">Begin with a blank artboard, open an existing SVG, or drop one anywhere on the workspace. Not sure where to start? Load the demo shapes.</p>
+                    <div class="flex flex-wrap gap-2 justify-center">
+                        <button id="btn-new-image" class="px-3.5 py-1.5 bg-emerald-500 hover:bg-emerald-400 text-zinc-950 text-xs font-semibold rounded-lg transition flex items-center gap-1.5">
+                            <i class="fa-solid fa-file"></i> New Image
+                        </button>
+                        <button onclick="document.getElementById('svg-import').click()" class="px-3.5 py-1.5 bg-zinc-800 hover:bg-zinc-700 text-zinc-200 text-xs font-semibold rounded-lg transition flex items-center gap-1.5">
+                            <i class="fa-solid fa-file-import"></i> Select SVG Image
+                        </button>
+                        <button id="btn-starter-shape" class="px-3.5 py-1.5 bg-zinc-800 hover:bg-zinc-700 text-zinc-200 text-xs font-semibold rounded-lg transition flex items-center gap-1.5">
+                            <i class="fa-solid fa-shapes"></i> Load Demo Shapes
+                        </button>
+                        <button id="btn-continue-saved" class="hidden px-3.5 py-1.5 bg-amber-600 hover:bg-amber-500 text-white text-xs font-semibold rounded-lg transition flex items-center gap-1.5">
+                            <i class="fa-solid fa-clock-rotate-left"></i> Continue Saved
+                        </button>
+                    </div>
+                </div>
+
+                <!-- Saved Images Panel (overlay) -->
+                <div id="saved-panel" class="hidden absolute inset-0 z-30 flex items-center justify-center bg-zinc-950/70 backdrop-blur-sm">
+                    <div class="relative w-full max-w-lg max-h-[80vh] bg-zinc-900 border border-zinc-700/60 rounded-2xl shadow-2xl flex flex-col overflow-hidden">
+                        <div class="flex items-center justify-between px-5 py-3.5 border-b border-zinc-800">
+                            <h3 class="text-sm font-semibold text-zinc-200 flex items-center gap-2"><i class="fa-solid fa-clock-rotate-left text-amber-500"></i> Saved Images</h3>
+                            <button id="saved-panel-close" class="w-7 h-7 rounded-lg bg-zinc-800 hover:bg-zinc-700 text-zinc-400 hover:text-zinc-200 flex items-center justify-center transition">
+                                <i class="fa-solid fa-xmark text-xs"></i>
+                            </button>
+                        </div>
+                        <div class="flex-1 overflow-y-auto p-4">
+                            <div id="saved-grid" class="grid grid-cols-2 sm:grid-cols-3 gap-3"></div>
+                            <div id="saved-empty" class="hidden text-center py-10">
+                                <i class="fa-solid fa-box-open text-2xl text-zinc-600 mb-2"></i>
+                                <p class="text-xs text-zinc-500">No saved images yet.</p>
+                            </div>
+                        </div>
+                    </div>
+                </div>
+
+                <!-- Target Container for any loaded SVG -->
+                <div id="canvas-wrapper" class="relative origin-center transform-gpu" style="transform: scale(1) translate(0px, 0px);">
+                    <div id="svg-sandbox" class="relative shadow-2xl border border-zinc-800/40 rounded-xl bg-zinc-900/60 overflow-hidden">
+                        <!-- Dynamic SVG code injects here -->
+                    </div>
+                    
+                    <!-- Separate Overlay for Visual Coordinates handles -->
+                    <svg id="handles-overlay" class="absolute top-0 left-0 pointer-events-none w-full h-full z-10"></svg>
+                </div>
+            </div>
+            
+            <!-- Quick Info Bar -->
+            <div class="h-8 border-t border-zinc-900 bg-zinc-900/40 px-4 flex items-center justify-between text-[11px] text-zinc-500">
+                <span>Pan: <kbd class="bg-zinc-800 px-1 py-0.5 rounded text-zinc-400 font-mono">Two-finger scroll</kbd> or <kbd class="bg-zinc-800 px-1 py-0.5 rounded text-zinc-400 font-mono">Ctrl + Drag</kbd> · Zoom: <kbd class="bg-zinc-800 px-1 py-0.5 rounded text-zinc-400 font-mono">Pinch</kbd> or <kbd class="bg-zinc-800 px-1 py-0.5 rounded text-zinc-400 font-mono">Ctrl + Scroll</kbd></span>
+                <span><kbd class="bg-zinc-800 px-1 py-0.5 rounded text-zinc-400 font-mono">Arrow Keys</kbd> Nudge · <kbd class="bg-zinc-800 px-1 py-0.5 rounded text-zinc-400 font-mono">Alt + Scroll</kbd> Scale · <kbd class="bg-zinc-800 px-1 py-0.5 rounded text-zinc-400 font-mono">Double-click line</kbd> Add node</span>
+            </div>
+        </section>
+
+        <!-- Right Panel: Properties & Source Code Tab -->
+        <section id="right-sidebar" class="w-[360px] border-l border-zinc-800 bg-zinc-900 flex flex-col shrink-0 transition-all duration-300 ease-in-out relative origin-right overflow-hidden">
+            <!-- Tab controllers with Collapse trigger -->
+            <div class="flex border-b border-zinc-800 shrink-0 items-center">
+                <button id="tab-btn-properties" class="flex-1 py-3 text-xs font-semibold text-center text-emerald-400 border-b-2 border-emerald-500 bg-zinc-950/20">
+                    <i class="fa-solid fa-sliders mr-1.5"></i> Properties
+                </button>
+                <button id="tab-btn-code" class="flex-1 py-3 text-xs font-semibold text-center text-zinc-400 hover:text-zinc-100 hover:bg-zinc-800/30 transition">
+                    <i class="fa-solid fa-code mr-1.5"></i> Raw Code
+                </button>
+                <button id="btn-collapse-sidebar" class="px-3.5 py-3 text-zinc-500 hover:text-zinc-200 border-l border-zinc-800 transition" title="Minimize Panel">
+                    <i class="fa-solid fa-angles-right"></i>
+                </button>
+            </div>
+
+            <!-- Properties Panel Tab container -->
+            <div id="panel-properties" class="flex-1 overflow-y-auto p-4 space-y-4">
+                
+                <div id="selection-placeholder" class="border border-zinc-800/60 bg-zinc-950/20 rounded-xl p-4 text-center">
+                    <i class="fa-solid fa-hand-pointer text-zinc-600 text-xl mb-2"></i>
+                    <p class="text-xs text-zinc-400">Select a shape on the canvas, add a tool, or click on layers to customize paths.</p>
+                </div>
+
+                <div id="properties-card" class="hidden space-y-4">
+                    <div class="bg-zinc-950/40 rounded-xl p-3 border border-zinc-800">
+                        <span class="text-[10px] uppercase font-bold text-zinc-500 tracking-wider">Active Element</span>
+                        <div class="text-xs font-semibold text-zinc-200 mt-0.5 flex items-center justify-between">
+                            <span id="prop-id" class="font-mono">None</span>
+                            <span id="prop-type" class="text-[10px] bg-zinc-800 text-zinc-400 px-1.5 py-0.5 rounded uppercase font-mono">PATH</span>
+                        </div>
+                    </div>
+
+                    <!-- Shape Color Editor -->
+                    <div class="space-y-2">
+                        <label class="text-xs font-medium text-zinc-400">Fill Color</label>
+                        <div class="flex gap-2">
+                            <input type="color" id="prop-color-input" class="w-10 h-8 rounded border border-zinc-700 bg-transparent cursor-pointer">
+                            <input type="text" id="prop-color-hex" class="flex-1 bg-zinc-950/80 border border-zinc-800 rounded-lg px-3 text-xs font-mono text-zinc-300 focus:outline-none focus:border-emerald-500">
+                            <button onclick="applyFillNone()" class="px-2 bg-zinc-800 hover:bg-zinc-700 text-zinc-300 text-xs rounded-lg border border-zinc-700" title="Set fill to none">Transparent</button>
+                        </div>
+                    </div>
+
+                    <!-- Shape Stroke Properties -->
+                    <div class="space-y-3 pt-2 border-t border-zinc-800/60">
+                        <div class="flex items-center justify-between">
+                            <label class="text-xs font-medium text-zinc-400">Stroke Color</label>
+                            <div class="flex gap-1.5">
+                                <input type="color" id="prop-stroke-color" class="w-10 h-6 rounded border border-zinc-700 bg-transparent cursor-pointer">
+                                <button onclick="applyStrokeNone()" class="px-1.5 py-0.5 bg-zinc-800 hover:bg-zinc-700 text-zinc-400 hover:text-zinc-200 text-[10px] rounded border border-zinc-700" title="Remove stroke">None</button>
+                            </div>
+                        </div>
+                        <div class="flex items-center justify-between">
+                            <label class="text-xs font-medium text-zinc-400">Stroke Thickness</label>
+                            <input type="range" id="prop-stroke-width" min="0" max="20" step="1" class="w-32 accent-emerald-500">
+                        </div>
+                        <div class="flex items-center justify-between">
+                            <label class="text-xs font-medium text-zinc-400">Stroke Dash Array</label>
+                            <input type="text" id="prop-stroke-dash" placeholder="e.g. 5,5" class="w-32 bg-zinc-950/80 border border-zinc-800 rounded px-2 py-0.5 text-xs font-mono text-zinc-300 focus:outline-none">
+                        </div>
+                    </div>
+
+                    <!-- Opacity and CSS Rotate Tool -->
+                    <div class="space-y-3 pt-2 border-t border-zinc-800/60">
+                        <div class="flex items-center justify-between">
+                            <label class="text-xs font-medium text-zinc-400 font-sans">Opacity</label>
+                            <input type="range" id="prop-opacity" min="0" max="1" step="0.05" class="w-32 accent-emerald-500">
+                        </div>
+                        <div class="flex items-center justify-between">
+                            <label class="text-xs font-medium text-zinc-400 font-sans">Rotate Angle</label>
+                            <div class="flex items-center gap-1">
+                                <input type="range" id="prop-rotate" min="0" max="360" step="1" class="w-24 accent-emerald-500">
+                                <span id="rotate-val" class="text-[10px] font-mono text-zinc-500 min-w-[24px]">0°</span>
+                            </div>
+                        </div>
+                    </div>
+                </div>
+
+                <!-- Utilities Grid -->
+                <div class="border border-zinc-800/40 rounded-xl p-3 bg-zinc-950/10 space-y-3 pt-4">
+                    <h4 class="text-xs font-semibold text-zinc-300">Workspace Utility</h4>
+                    <div class="flex items-center justify-between">
+                        <span class="text-xs text-zinc-400">Background Grid</span>
+                        <input type="checkbox" id="grid-toggle" checked class="w-4 h-4 accent-emerald-500 rounded border-zinc-700">
+                    </div>
+                    <div class="flex items-center justify-between">
+                        <span class="text-xs text-zinc-400 font-sans">Toggle Snapping</span>
+                        <input type="checkbox" id="snap-toggle" class="w-4 h-4 accent-emerald-500 rounded border-zinc-700">
+                    </div>
+                    <div class="flex items-center justify-between">
+                        <span class="text-xs text-zinc-400">Layer Outlines</span>
+                        <input type="checkbox" id="outline-toggle" class="w-4 h-4 accent-emerald-500 rounded border-zinc-700">
+                    </div>
+                </div>
+            </div>
+
+            <!-- Raw Code Editor Tab -->
+            <div id="panel-code" class="hidden flex-1 flex flex-col p-4">
+                <span class="text-[10px] uppercase font-bold text-zinc-500 tracking-wider mb-2">Editable XML Data Node</span>
+                <textarea id="live-code-inspector" spellcheck="false" class="flex-1 bg-zinc-950 text-emerald-400 text-xs p-3 rounded-xl border border-zinc-800 code-font focus:outline-none focus:border-emerald-500 resize-none" placeholder="Select a single element to view and edit its XML..."></textarea>
+                <div class="mt-2 flex items-center justify-between gap-2">
+                    <span class="text-[10px] text-zinc-500">Edit &amp; apply · <kbd class="bg-zinc-800 px-1 rounded text-zinc-400 font-mono">Ctrl/⌘ + S</kbd></span>
+                    <div class="flex items-center gap-2">
+                        <button onclick="copyCurrentCode()" class="text-[11px] text-zinc-400 hover:text-zinc-100 hover:underline">Copy</button>
+                        <button id="btn-apply-code" onclick="applyCodeEdit()" class="px-3 py-1.5 bg-emerald-500 hover:bg-emerald-400 text-zinc-950 text-[11px] font-semibold rounded-lg transition flex items-center gap-1.5">
+                            <i class="fa-solid fa-check"></i> Apply
+                        </button>
+                    </div>
+                </div>
+            </div>
+        </section>
+    </main>
+
+    <!-- Footer -->
+    <footer class="h-8 border-t border-zinc-800 bg-zinc-900/50 backdrop-blur px-4 flex items-center text-[11px] text-zinc-500 shrink-0 z-10">
+        <div class="flex items-center gap-3">
+            <span>VectoSculpt Studio <span id="footer-version" class="font-mono text-zinc-400"></span></span>
+            <span id="footer-sha" class="hidden font-mono text-zinc-600" title="Deployed build"></span>
+            <button onclick="openChangelog()" class="text-zinc-400 hover:text-emerald-400 transition flex items-center gap-1.5">
+                <i class="fa-solid fa-list-check text-[10px]"></i> Changelog
+            </button>
+        </div>
+    </footer>
+
+    <!-- Changelog Modal (rendered from CHANGELIST.md) -->
+    <div id="changelog-modal" class="hidden fixed inset-0 bg-black/60 backdrop-blur-sm flex items-center justify-center z-[100] p-4" onclick="if(event.target===this)closeChangelog()">
+        <div class="bg-zinc-900 border border-zinc-800 rounded-xl w-full max-w-2xl max-h-[88vh] flex flex-col shadow-2xl animate-in fade-in zoom-in-95 duration-200">
+            <div class="flex items-center justify-between px-5 py-4 border-b border-zinc-800 shrink-0">
+                <div class="flex items-center gap-2.5">
+                    <div class="h-8 w-8 rounded-lg bg-emerald-500/10 flex items-center justify-center border border-emerald-500/20 text-emerald-400">
+                        <i class="fa-solid fa-list-check text-sm"></i>
+                    </div>
+                    <div>
+                        <h3 class="text-sm font-semibold text-zinc-100">Changelog</h3>
+                        <p class="text-[11px] text-zinc-500">What's new in VectoSculpt Studio</p>
+                    </div>
+                </div>
+                <button onclick="closeChangelog()" class="w-8 h-8 rounded-lg text-zinc-500 hover:text-zinc-100 hover:bg-zinc-800 transition flex items-center justify-center">
+                    <i class="fa-solid fa-xmark"></i>
+                </button>
+            </div>
+            <div id="changelog-content" class="help-prose overflow-y-auto px-6 py-5"></div>
+        </div>
+    </div>
+
+    <script src="version.js"></script>
+    <script src="help.js"></script>
+    <script src="vs.js"></script>
+</body>
+</html>
