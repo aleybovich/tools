@@ -281,9 +281,11 @@ test("a letter painted as a base glyph with an accent moved back over it is draw
   const glyph = (unicode, originalCharCode, width) => ({ unicode, originalCharCode, width });
   const { pdfjsLib, document } = fakePdfJsDocument("ABCDEF+Serif", [
     // "o" with a combining grave drawn over it, then "n", then "o" on its own.
-    glyph("o", 2, 500), 250, glyph("\u0300", 3, 300), glyph("n", 4, 550), glyph("o", 2, 500),
-    // "Ô" that only ever appears with a mark whose text is not a combining accent.
-    glyph("Ô", 5, 600), 400, glyph("\u001a", 6, 300),
+    glyph("o", 2, 500), 250, glyph("\u0300", 3, 0), glyph("n", 4, 550), glyph("o", 2, 500),
+    // "Ô" that only ever appears with an accent the PDF gives no text.
+    glyph("Ô", 5, 600), 400, glyph("", 6, 0),
+    // "Р." kerned together: the period takes room, so it is no accent.
+    glyph("Р", 7, 650), 189, glyph(".", 8, 278),
   ]);
   const table = (await collectSourceGlyphs(document, pdfjsLib)).get("abcdef+serif");
   const font = createSourceGlyphFont({
@@ -304,13 +306,16 @@ test("a letter painted as a base glyph with an accent moved back over it is draw
   // Text extraction composes the accent with its letter; both spellings find the pair.
   assert.deepEqual(shown("òn"), ["<02>", 250, "<0304>"]);
   assert.deepEqual(shown("o\u0300n"), ["<02>", 250, "<0304>"]);
-  assert.equal(font.widthOfTextAtSize("òn", 10), (500 - 250 + 300 + 550) / 100);
+  assert.equal(font.widthOfTextAtSize("òn", 10), (500 - 250 + 550) / 100);
   // The letter is still there on its own.
   assert.deepEqual(shown("on"), ["<0204>"]);
   // The base glyph's text stands for the whole letter: the accent is drawn
   // and the pen goes back to the end of the base glyph.
-  assert.deepEqual(shown("Ôn"), ["<05>", 400, "<06>", -100, "<04>"]);
+  assert.deepEqual(shown("Ôn"), ["<05>", 400, "<06>", -400, "<04>"]);
   assert.equal(font.widthOfTextAtSize("Ôn", 10), (600 + 550) / 100);
+  // Kerned punctuation changes nothing about the letter before it.
+  assert.deepEqual(shown("Р"), ["<07>"]);
+  assert.deepEqual(shown("Р."), ["<0708>"]);
 });
 
 test("gaps the source left between words are drawn as they were, others as spaces", () => {

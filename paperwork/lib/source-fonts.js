@@ -21,8 +21,8 @@ import { advanceUnits, createTextPainter, gapAfterWord, wordGapUnits } from "./p
 
 /** Advance, in 1/1000 em, for a space in a font that never painted one. */
 const DEFAULT_SPACE_ADVANCE = 260;
-/** Share of an accent glyph's width that has to lie over the glyph before it. */
-const ACCENT_OVERLAP = 0.5;
+/** The most advance (thousandths of an em) a glyph painted over the one before it may have to count as an accent. */
+const ACCENT_ADVANCE = 50;
 /** How many glyphs back a ligature may reach when text is matched to glyphs. */
 const MAX_LIGATURE_LOOKBACK = 3;
 /** How deep to follow form XObjects when looking for font resources. */
@@ -241,13 +241,16 @@ export async function collectSourceGlyphs(pdfDocumentProxy, pdfjsLib) {
  * Whether `glyph`, painted after a move back by `back` thousandths of an em,
  * is an accent placed over the glyph before it. Some producers build letters
  * a font lacks that way (LibreOffice: "ồ" as "ô", a move back, and a grave
- * accent). Such an accent is no letter or digit of its own, and most of it
- * lies over the glyph before it.
+ * accent). Such an accent is no letter, digit, or space, and takes no room
+ * of its own. Punctuation pulled back by kerning or condensed spacing ("Р."
+ * or "У,") does take room, and stays what it is.
  */
 const isOverlaidAccent = (glyph, back) => (
   back > 0
-  && back >= ACCENT_OVERLAP * (Number(glyph.width) || 0)
+  && (Number(glyph.width) || 0) <= ACCENT_ADVANCE
   && !/[\p{L}\p{N}]/u.test(glyph.unicode || "")
+  && !(glyph.unicode && !glyph.unicode.trim())
+  && !glyph.isSpace
 );
 
 /**
@@ -255,9 +258,9 @@ const isOverlaidAccent = (glyph, back) => (
  * `isOverlaidAccent`) as glyphs of their own. Drawn, they repeat the
  * source: the base glyph, the move back, the accent. They are found under
  * the text PDF.js gives for the pair and, where the base glyph never
- * appears without that accent and the accent is not a combining mark (the
- * base glyph's own text is then usually the whole letter), under the base
- * glyph's text too.
+ * appears without that accent and the accent has no text (the base glyph's
+ * own text then stands for the whole letter), under the base glyph's text
+ * too.
  */
 function addAccentedGlyphs(accented, baseUses) {
   const pairs = new Map();
@@ -292,11 +295,12 @@ function addAccentedGlyphs(accented, baseUses) {
           if (!table.glyphs.has(spelling)) table.glyphs.set(spelling, pair);
         }
       }
-      // An accent whose text is a combining mark has its own place in the
-      // text, so the base glyph's text is only the base letter.
-      const accentInText = /\p{M}/u.test(accent.unicode || "");
+      // An accent with text of its own has its own place in the extracted
+      // text: next to the letter (the pair above) or in an item of its own,
+      // drawn by itself. Only an accent without text leaves the base glyph's
+      // text to stand for the whole letter.
       const alwaysAccented = baseUses.get(table)?.get(`${base.originalCharCode}`) === count;
-      if (!accentInText && alwaysAccented && table.glyphs.get(baseText)?.code === base.originalCharCode) {
+      if (!accent.unicode && alwaysAccented && table.glyphs.get(baseText)?.code === base.originalCharCode) {
         table.glyphs.set(baseText, letter);
         const composed = baseText.normalize("NFC");
         if (table.glyphs.get(composed)?.code === base.originalCharCode) table.glyphs.set(composed, letter);

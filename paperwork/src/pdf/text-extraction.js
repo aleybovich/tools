@@ -61,9 +61,11 @@ function collectPaintedCharacters(operatorList) {
     const operation = operatorList.fnArray[index];
     const args = operatorList.argsArray[index];
     if (pushOperations.has(operation)) {
-      stack.push({ ...graphics });
+      // PDF.js keeps its text position with the rest of the state.
+      stack.push({ ...graphics, unplaced });
     } else if (popOperations.has(operation)) {
-      graphics = stack.pop() ?? graphics;
+      const saved = stack.pop();
+      if (saved) ({ unplaced, ...graphics } = saved);
     } else if (operation === OPS.setFillRGBColor) {
       graphics.fillColor = operatorRgb(args) || graphics.fillColor;
     } else if (operation === OPS.setFillGray) {
@@ -224,10 +226,11 @@ function insertedSpaces(text, painted) {
 }
 
 /**
- * `text` with the spaces PDF.js left out: it puts in no space before a glyph
- * it takes for a diacritic (see `takenForDiacritic`), even where that is a
- * whole letter as far from the one before as letters it does part with a
- * space. This puts one where PDF.js would have for any other letter.
+ * `text` with the spaces PDF.js left out. It drops a painted space when the
+ * text after it is pulled back over it (tightly condensed text), and it puts
+ * in no space before a glyph it takes for a diacritic (see
+ * `takenForDiacritic`), even where that is a whole letter as far from the one
+ * before as letters it does part with a space. A space goes back in both cases.
  */
 function withSkippedSpaces(text, painted) {
   let result = "";
@@ -236,10 +239,9 @@ function withSkippedSpaces(text, painted) {
   for (const character of text) {
     const length = /\s/u.test(character) ? 0 : matchingForm(character).length;
     const glyph = painted[position];
-    if (
-      length && position > 0 && !afterSpace && glyph?.unplacedWidth > 0
-      && !(glyph.spacesBefore > 0) && glyph.gap >= PDFJS_SPACE_GAP
-    ) {
+    const spaceWasPainted = glyph?.spacesBefore > 0;
+    const spaceWasSkipped = glyph?.unplacedWidth > 0 && glyph.gap >= PDFJS_SPACE_GAP;
+    if (length && position > 0 && !afterSpace && (spaceWasPainted || spaceWasSkipped)) {
       result += " ";
     }
     result += character;
@@ -277,7 +279,8 @@ async function getTextPaintStyles(page, items) {
   items.forEach((item, itemIndex) => {
     const text = matchingForm(item.str || "");
     if (!text) {
-      if (String(item.str || "").trim()) styles[itemIndex] = accentStyle(characters, cursor);
+      // After an item that was not found, the letter before is not known.
+      if (String(item.str || "").trim() && !skipped) styles[itemIndex] = accentStyle(characters, cursor);
       return;
     }
     const start = stream.indexOf(text, cursor + skipped);
