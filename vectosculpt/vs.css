@@ -1,0 +1,356 @@
+        @import url('assets/fonts/google/fira-code.css');
+        
+        body {
+            font-family: 'Inter', sans-serif;
+        }
+        .code-font {
+            font-family: 'Fira Code', monospace;
+        }
+        /* Custom scrollbars */
+        ::-webkit-scrollbar {
+            width: 6px;
+            height: 6px;
+        }
+        ::-webkit-scrollbar-track {
+            background: #18181b;
+        }
+        ::-webkit-scrollbar-thumb {
+            background: #3f3f46;
+            border-radius: 3px;
+        }
+        ::-webkit-scrollbar-thumb:hover {
+            background: #52525b;
+        }
+        /* Grid viewport background */
+        .grid-bg {
+            background-color: #121214;
+            background-image: 
+                linear-gradient(to right, #1f1f23 1px, transparent 1px),
+                linear-gradient(to bottom, #1f1f23 1px, transparent 1px);
+            background-size: 20px 20px;
+        }
+
+        /* Tooltip for the floating draw-tool icons. It's a single fixed-position element on
+           <body> (positioned by JS on hover) so it renders above everything and is never
+           clipped by the canvas viewport's overflow when the toolbar sits near the left edge. */
+        #draw-tooltip {
+            position: fixed;
+            z-index: 200;
+            padding: 3px 8px;
+            background: #18181b;
+            color: #e4e4e7;
+            border: 1px solid #27272a;
+            border-radius: 6px;
+            font-size: 11px;
+            font-weight: 600;
+            line-height: 1.2;
+            white-space: nowrap;
+            pointer-events: none;
+            box-shadow: 0 6px 16px rgba(0, 0, 0, 0.35);
+            display: none;
+        }
+        html.theme-light #draw-tooltip {
+            background: #ffffff;
+            color: #18181b;
+            border-color: #e4e4e7;
+            box-shadow: 0 6px 16px rgba(0, 0, 0, 0.12);
+        }
+
+        /* Overlay chrome (outlines, frames, indicators) lives inside the CSS-scaled canvas,
+           so `non-scaling-stroke` — which only cancels SVG-internal transforms — can't keep it
+           thin. Instead every stroke/size is expressed via --vk (= 1/zoom, set in JS) so it
+           stays a constant few px on screen at any zoom, just like the node dots. */
+        /* Dashed marching-ants outline that hugs the selected shape, drawn on top */
+        .selection-outline {
+            fill: none;
+            stroke: #10b981;
+            stroke-width: calc(var(--vk, 1) * 2px);
+            stroke-dasharray: calc(var(--vk, 1) * 6px) calc(var(--vk, 1) * 4px);
+            pointer-events: none;
+            animation: stroke-dash 20s linear infinite;
+        }
+        @keyframes stroke-dash {
+            to {
+                stroke-dashoffset: -1000;
+            }
+        }
+        /* Radius + stroke-width are set inline (JS) and scaled by 1/zoom so the
+           handle stays a constant few px on screen at any zoom. */
+        .node-handle {
+            fill: #ef4444;
+            stroke: #ffffff;
+            stroke-width: 2px;
+            cursor: pointer;   /* pointer finger on hover; crosshair once dragging (body.node-dragging) */
+            transition: fill 0.15s;
+            pointer-events: auto !important; /* Enable mouse actions on handles inside overlay */
+        }
+        .node-handle:hover {
+            fill: #fbbf24;
+        }
+        .node-handle.selected-node {
+            fill: #06b6d4 !important; /* Visual indicator for selected node handle */
+            stroke: #ffffff !important;
+            /* stroke-width is set inline (3 × 1/zoom) so it stays constant; do NOT pin it here. */
+            filter: drop-shadow(0px 2px 4px rgba(0,0,0,0.5)); /* only one node → cheap */
+        }
+        /* While a node is being dragged, show the crosshair over the canvas + handles */
+        body.node-dragging #handles-overlay,
+        body.node-dragging #handles-overlay *,
+        body.node-dragging .node-handle { cursor: crosshair !important; }
+        .layer-item:hover .layer-actions {
+            opacity: 1;
+        }
+        /* Pen Tool Temp Drawing Point */
+        .drawing-indicator {
+            fill: #10b981;
+            stroke: #ffffff;
+            stroke-width: calc(var(--vk, 1) * 2px);
+            r: calc(var(--vk, 1) * 5px);
+        }
+        .drawing-preview-line {
+            stroke: #10b981;
+            stroke-width: calc(var(--vk, 1) * 2px);
+            stroke-dasharray: calc(var(--vk, 1) * 4px) calc(var(--vk, 1) * 4px);
+            pointer-events: none;
+        }
+        /* Pen-tool snap target square over an existing node */
+        .snap-indicator {
+            fill: rgba(16,185,129,0.25);
+            stroke: #10b981;
+            stroke-width: calc(var(--vk, 1) * 2px);
+            pointer-events: none;
+        }
+        /* Bezier control point handles (secondary) */
+        .control-handle {
+            fill: #38bdf8;
+            stroke: #ffffff;
+            stroke-width: 1.5px;
+            cursor: move;
+            pointer-events: auto !important;
+            transition: fill 0.15s;
+        }
+        .control-handle:hover { fill: #7dd3fc; }
+        /* Arc radius handle (amber diamond) — resize an arc while keeping it circular */
+        .arc-handle {
+            fill: #f59e0b;
+            stroke: #ffffff;
+            stroke-width: 1.5px;
+            cursor: pointer;
+            pointer-events: auto !important;
+            transition: fill 0.15s;
+        }
+        .arc-handle:hover { fill: #fbbf24; }
+        .control-line {
+            stroke: #38bdf8;
+            stroke-width: calc(var(--vk, 1) * 1px);
+            stroke-dasharray: calc(var(--vk, 1) * 3px) calc(var(--vk, 1) * 3px);
+            opacity: 0.7;
+            pointer-events: none;
+        }
+        /* Highlight for a segment selected in node mode (double-click) */
+        .segment-selected {
+            fill: none;
+            stroke: #a78bfa;
+            stroke-width: calc(var(--vk, 1) * 4px);
+            opacity: 0.9;
+            pointer-events: none;
+        }
+        /* Canvas / artboard selection frame + resize squares */
+        .canvas-frame {
+            fill: none;
+            stroke: #10b981;
+            stroke-width: calc(var(--vk, 1) * 1.5px);
+            stroke-dasharray: calc(var(--vk, 1) * 8px) calc(var(--vk, 1) * 5px);
+            opacity: 0.85;
+            pointer-events: none;
+        }
+        .canvas-handle {
+            fill: #10b981;
+            stroke: #04231b;
+            stroke-width: calc(var(--vk, 1) * 1.5px);
+            pointer-events: auto !important;
+        }
+        .canvas-handle:hover { fill: #34d399; }
+        .multi-frame {
+            fill: none;
+            stroke: #22d3ee;
+            stroke-width: calc(var(--vk, 1) * 1.5px);
+            stroke-dasharray: calc(var(--vk, 1) * 6px) calc(var(--vk, 1) * 4px);
+            opacity: 0.9;
+            pointer-events: none;
+        }
+        /* Cheat sheet section header */
+        .cheat-h {
+            font-size: 10px;
+            text-transform: uppercase;
+            font-weight: 700;
+            letter-spacing: 0.08em;
+            color: #34d399;
+            display: flex;
+            align-items: center;
+            gap: 6px;
+            margin-bottom: 8px;
+        }
+        /* Cheat sheet tables */
+        .cheat-table-wrap {
+            overflow-x: auto;
+            border: 1px solid #27272a;
+            border-radius: 8px;
+        }
+        .cheat-table {
+            width: 100%;
+            border-collapse: collapse;
+            font-size: 12px;
+        }
+        .cheat-table thead th {
+            text-align: left;
+            background: rgba(9,9,11,0.5);
+            color: #71717a;
+            font-weight: 600;
+            font-size: 10px;
+            text-transform: uppercase;
+            letter-spacing: 0.06em;
+            padding: 8px 12px;
+            white-space: nowrap;
+        }
+        .cheat-table tbody td {
+            padding: 7px 12px;
+            color: #a1a1aa;
+            border-top: 1px solid rgba(39,39,42,0.7);
+            vertical-align: top;
+        }
+        .cheat-table tbody td:first-child { color: #d4d4d8; }
+        .cheat-table tbody tr:hover td { background: rgba(39,39,42,0.35); }
+
+        /* Rendered Markdown (Help modal) */
+        .help-prose { color: #d4d4d8; font-size: 13px; line-height: 1.65; }
+        .help-prose h1 { font-size: 20px; font-weight: 700; color: #fafafa; margin: 0 0 4px; }
+        .help-prose h2 { font-size: 15px; font-weight: 700; color: #34d399; margin: 26px 0 8px; padding-bottom: 6px; border-bottom: 1px solid #27272a; }
+        .help-prose h3 { font-size: 13px; font-weight: 700; color: #e4e4e7; margin: 18px 0 4px; }
+        .help-prose p { margin: 8px 0; }
+        .help-prose ul, .help-prose ol { margin: 8px 0; padding-left: 20px; }
+        .help-prose li { margin: 4px 0; }
+        .help-prose ul li { list-style: disc; }
+        .help-prose ol li { list-style: decimal; }
+        .help-prose strong { color: #fafafa; font-weight: 600; }
+        .help-prose a { color: #34d399; text-decoration: underline; }
+        .help-prose hr { border: none; border-top: 1px solid #27272a; margin: 22px 0; }
+        .help-prose code { background: #27272a; color: #d4d4d8; padding: 1px 5px; border-radius: 4px; font-family: 'Fira Code', monospace; font-size: 11px; }
+
+        /* Cheat sheet key badges */
+        .cheat-kbd {
+            display: inline-flex;
+            align-items: center;
+            background: #27272a;
+            color: #d4d4d8;
+            border: 1px solid #3f3f46;
+            border-bottom-width: 2px;
+            border-radius: 5px;
+            padding: 2px 7px;
+            font-family: 'Fira Code', monospace;
+            font-size: 10px;
+            white-space: nowrap;
+            box-shadow: 0 1px 0 rgba(0,0,0,0.3);
+        }
+
+        /* =====================================================================
+           LIGHT THEME
+           The markup carries a hardcoded dark (zinc) palette via Tailwind
+           utilities. Rather than rewrite every element, `html.theme-light`
+           re-maps the specific zinc utilities in use to a light palette. The
+           parent selector out-specifies the single-class Tailwind rules, so no
+           !important is needed. Emerald accents are kept; only a couple of
+           accent text colors are darkened so they stay legible on light.
+           ===================================================================== */
+
+        /* Backgrounds (dark -> light) */
+        html.theme-light .bg-zinc-950 { background-color: #f4f4f5; }
+        html.theme-light .bg-zinc-950\/80 { background-color: rgb(244 244 245 / 0.85); }
+        html.theme-light .bg-zinc-950\/40 { background-color: rgb(244 244 245 / 0.6); }
+        html.theme-light .bg-zinc-950\/20 { background-color: rgb(244 244 245 / 0.5); }
+        html.theme-light .bg-zinc-950\/10 { background-color: rgb(244 244 245 / 0.4); }
+        html.theme-light .bg-zinc-900 { background-color: #ffffff; }
+        html.theme-light .bg-zinc-900\/95 { background-color: rgb(255 255 255 / 0.95); }
+        html.theme-light .bg-zinc-900\/80 { background-color: rgb(255 255 255 / 0.88); }
+        html.theme-light .bg-zinc-900\/60 { background-color: rgb(255 255 255 / 0.72); }
+        html.theme-light .bg-zinc-900\/50 { background-color: rgb(255 255 255 / 0.75); }
+        html.theme-light .bg-zinc-900\/40 { background-color: rgb(255 255 255 / 0.7); }
+        html.theme-light .bg-zinc-900\/30 { background-color: rgb(244 244 245 / 0.55); }
+        html.theme-light .bg-zinc-800 { background-color: #e4e4e7; }
+        html.theme-light .bg-zinc-800\/60 { background-color: rgb(228 228 231 / 0.7); }
+        html.theme-light .bg-zinc-800\/50 { background-color: rgb(228 228 231 / 0.6); }
+        html.theme-light .bg-zinc-800\/30 { background-color: rgb(228 228 231 / 0.5); }
+        html.theme-light .bg-zinc-700 { background-color: #d4d4d8; }
+
+        /* Text (dark -> light) */
+        html.theme-light .text-zinc-100 { color: #18181b; }
+        html.theme-light .text-zinc-200 { color: #27272a; }
+        html.theme-light .text-zinc-300 { color: #3f3f46; }
+        html.theme-light .text-zinc-400 { color: #52525b; }
+        html.theme-light .text-zinc-500 { color: #71717a; }
+        html.theme-light .text-zinc-600 { color: #a1a1aa; }
+
+        /* Borders (dark -> light) */
+        html.theme-light .border-zinc-900 { border-color: #e4e4e7; }
+        html.theme-light .border-zinc-800 { border-color: #e4e4e7; }
+        html.theme-light .border-zinc-800\/80 { border-color: rgb(228 228 231 / 0.8); }
+        html.theme-light .border-zinc-800\/60 { border-color: rgb(228 228 231 / 0.7); }
+        html.theme-light .border-zinc-800\/40 { border-color: rgb(228 228 231 / 0.6); }
+        html.theme-light .border-zinc-700 { border-color: #d4d4d8; }
+        html.theme-light .border-zinc-700\/60 { border-color: rgb(212 212 216 / 0.7); }
+        html.theme-light .border-zinc-700\/30 { border-color: rgb(212 212 216 / 0.5); }
+
+        /* Hover states */
+        html.theme-light .hover\:bg-zinc-700:hover { background-color: #d4d4d8; }
+        html.theme-light .hover\:bg-zinc-800:hover { background-color: #e4e4e7; }
+        html.theme-light .hover\:bg-zinc-800\/50:hover { background-color: rgb(228 228 231 / 0.6); }
+        html.theme-light .hover\:bg-zinc-800\/60:hover { background-color: rgb(228 228 231 / 0.7); }
+        html.theme-light .hover\:bg-zinc-800\/30:hover { background-color: rgb(228 228 231 / 0.5); }
+        html.theme-light .hover\:text-zinc-100:hover { color: #18181b; }
+        html.theme-light .hover\:text-zinc-200:hover { color: #27272a; }
+
+        /* Accent text — darkened just enough to stay legible on light panels */
+        html.theme-light .text-emerald-400,
+        html.theme-light .text-emerald-500 { color: #047857; }
+        html.theme-light .text-red-400 { color: #dc2626; }
+
+        /* Viewport grid */
+        html.theme-light .grid-bg {
+            background-color: #ffffff;
+            background-image:
+                linear-gradient(to right, #e6e6ea 1px, transparent 1px),
+                linear-gradient(to bottom, #e6e6ea 1px, transparent 1px);
+        }
+        /* Artboard behind the loaded SVG — keep it white for contrast */
+        html.theme-light #svg-sandbox { background-color: #ffffff; }
+        /* Raw-code editor: emerald-400 on near-black is unreadable on light */
+        html.theme-light #live-code-inspector { background-color: #f8f8f9; color: #047857; }
+
+        /* Scrollbars */
+        html.theme-light ::-webkit-scrollbar-track { background: #e4e4e7; }
+        html.theme-light ::-webkit-scrollbar-thumb { background: #c4c4cc; }
+        html.theme-light ::-webkit-scrollbar-thumb:hover { background: #a1a1aa; }
+
+        /* Help modal prose */
+        html.theme-light .help-prose { color: #3f3f46; }
+        html.theme-light .help-prose h1 { color: #18181b; }
+        html.theme-light .help-prose h2 { color: #059669; border-bottom-color: #e4e4e7; }
+        html.theme-light .help-prose h3 { color: #27272a; }
+        html.theme-light .help-prose strong { color: #18181b; }
+        html.theme-light .help-prose a { color: #059669; }
+        html.theme-light .help-prose hr { border-top-color: #e4e4e7; }
+        html.theme-light .help-prose code { background: #e4e4e7; color: #3f3f46; }
+
+        /* Cheat sheet */
+        html.theme-light .cheat-h { color: #059669; }
+        html.theme-light .cheat-table-wrap { border-color: #e4e4e7; }
+        html.theme-light .cheat-table thead th { background: #f4f4f5; color: #71717a; }
+        html.theme-light .cheat-table tbody td { color: #52525b; border-top-color: #e4e4e7; }
+        html.theme-light .cheat-table tbody td:first-child { color: #27272a; }
+        html.theme-light .cheat-table tbody tr:hover td { background: rgba(0,0,0,0.035); }
+        html.theme-light .cheat-kbd {
+            background: #f4f4f5;
+            color: #3f3f46;
+            border-color: #d4d4d8;
+            box-shadow: 0 1px 0 rgba(0,0,0,0.12);
+        }
