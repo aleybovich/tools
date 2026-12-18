@@ -1,7 +1,6 @@
 /** Opening a PDF: render its pages and detect the editable objects on them. */
 
 import { RENDER_SCALE } from "../constants.js";
-import { clearHistory } from "../history.js";
 import { notify, state } from "../state.js";
 import { $ } from "../utils/dom.js";
 import { readEmbeddedEditMap, restoreEditMapObjects, withoutRegionsCoveredBySemanticObjects } from "./edit-map.js";
@@ -10,98 +9,151 @@ import { extractPaintedElements } from "./painted-elements.js";
 import { pdfjsLib } from "./pdfjs.js";
 import { extractPageText, inferTextAlignments } from "./text-extraction.js";
 
+/** Thrown for PDFs that need a password, which the editor cannot open. */
+export class PasswordProtectedError extends Error {
+  constructor() {
+    super("Password-protected PDFs are not supported");
+    this.name = "PasswordProtectedError";
+  }
+}
+
+/** Identifies the most recent load so a slower, superseded one can step aside. */
+let latestLoad = 0;
+
+/**
+ * Build the DOM for one page:
+ *   .page-wrap (zoomed layout box) > .page-content (unzoomed, scaled) > canvas + overlay layer
+ */
 function createPageElements(pageIndex, viewport) {
   const wrap = document.createElement("div");
+  const content = document.createElement("div");
   const canvas = document.createElement("canvas");
   const layer = document.createElement("div");
 
   wrap.className = "page-wrap";
-  wrap.dataset.page = pageIndex;
-  wrap.style.width = `${viewport.width}px`;
-  wrap.style.height = `${viewport.height}px`;
+  content.className = "page-content";
+  content.style.width = `${viewport.width}px`;
+  content.style.height = `${viewport.height}px`;
   canvas.className = "pdf-canvas";
   canvas.width = Math.ceil(viewport.width);
   canvas.height = Math.ceil(viewport.height);
   canvas.style.width = `${viewport.width}px`;
   canvas.style.height = `${viewport.height}px`;
   layer.className = "overlay-layer";
-  wrap.append(canvas, layer);
+  layer.dataset.page = pageIndex;
+  content.append(canvas, layer);
+  wrap.append(content);
   return { wrap, canvas };
 }
 
 /** Detect everything editable on one rendered page. */
-async function detectPageObjects(page, viewport, canvas, pageIndex, pageSize) {
+async function detectPageObjects({ page, viewport, canvas, pageIndex, pageSize, editMap, fontFaces }) {
   const painted = await extractPaintedElements(page, canvas, pageIndex);
-  let pageObjects = [
+  const pageObjects = [
     ...painted.objects,
-    ...await extractPageText(page, viewport, pageIndex, canvas, state.fontFaces),
+    ...await extractPageText(page, viewport, pageIndex, canvas, fontFaces),
   ];
   // Pages that are one big image (scans) or have nothing detectable fall back
   // to pixel analysis so there is still something to select.
   if (painted.hasFullPageImage || !pageObjects.length) {
     pageObjects.push(...extractFlattenedRegions(canvas, pageIndex));
   }
-  if (state.embeddedEditMap) {
-    pageObjects.push(...restoreEditMapObjects(state.embeddedEditMap, pageObjects, pageIndex, pageSize));
-    pageObjects = withoutRegionsCoveredBySemanticObjects(pageObjects);
-  }
-  inferTextAlignments(pageObjects);
-  return { pageObjects, hasFullPageImage: painted.hasFullPageImage };
+  const restored = restoreEditMapObjects(editMap, pageObjects, pageIndex, pageSize);
+  inferTextAlignments(restored);
+  return {
+    pageObjects: withoutRegionsCoveredBySemanticObjects(restored),
+    hasFullPageImage: painted.hasFullPageImage,
+  };
 }
 
-async function renderPages() {
-  const container = $("#pages");
-  container.innerHTML = "";
-  state.pages = [];
+async function renderAndDetectPage(pdfDoc, pageIndex, editMap, fontFaces) {
+  const page = await pdfDoc.getPage(pageIndex + 1);
+  const viewport = page.getViewport({ scale: RENDER_SCALE });
+  const { wrap, canvas } = createPageElements(pageIndex, viewport);
 
-  for (let pageIndex = 0; pageIndex < state.pdfDoc.numPages; pageIndex += 1) {
-    const page = await state.pdfDoc.getPage(pageIndex + 1);
-    const viewport = page.getViewport({ scale: RENDER_SCALE });
-    const { wrap, canvas } = createPageElements(pageIndex, viewport);
-    container.append(wrap);
+  await page.render({
+    canvasContext: canvas.getContext("2d", { willReadFrequently: true }),
+    viewport,
+    recordImages: true,
+    recordOperations: true,
+  }).promise;
 
-    await page.render({
-      canvasContext: canvas.getContext("2d"),
-      viewport,
-      recordImages: true,
-      recordOperations: true,
-    }).promise;
+  // The viewport already accounts for page rotation and user units, so the
+  // exported page keeps the orientation the user sees.
+  const pageSize = {
+    width: viewport.width,
+    height: viewport.height,
+    pdfWidth: viewport.width / RENDER_SCALE,
+    pdfHeight: viewport.height / RENDER_SCALE,
+  };
+  const detected = await detectPageObjects({ page, viewport, canvas, pageIndex, pageSize, editMap, fontFaces });
+  pageSize.hasFullPageImage = detected.hasFullPageImage;
+  return { wrap, pageSize, pageObjects: detected.pageObjects };
+}
 
-    const pageSize = {
-      width: viewport.width,
-      height: viewport.height,
-      pdfWidth: page.view[2] - page.view[0],
-      pdfHeight: page.view[3] - page.view[1],
-    };
-    state.pages.push(pageSize);
-
-    const { pageObjects, hasFullPageImage } = await detectPageObjects(page, viewport, canvas, pageIndex, pageSize);
-    pageSize.hasFullPageImage = hasFullPageImage;
-    state.objects.push(...pageObjects);
+async function openDocument(bytes) {
+  try {
+    // PDF.js transfers the buffer it is given to its worker, so hand it a copy.
+    return await pdfjsLib.getDocument({ data: bytes.slice() }).promise;
+  } catch (error) {
+    if (error?.name === "PasswordException") throw new PasswordProtectedError();
+    throw error;
   }
 }
 
 /**
- * Open a PDF from a File, or from raw bytes when reopening a project.
- * Returns a summary of what was detected.
+ * Open a PDF from its bytes and make it the current document.
+ *
+ * Everything is prepared off to the side and swapped in at the end, so a PDF
+ * that fails to load leaves the document that was open untouched. Returns
+ * null when a newer load replaced this one before it finished.
  */
-export async function loadPdf(file, bytes) {
-  const data = bytes || new Uint8Array(await file.arrayBuffer());
-  state.pdfBytes = new Uint8Array(data);
-  // PDF.js transfers the buffer it is given to its worker, so hand it a copy.
-  state.pdfDoc = await pdfjsLib.getDocument({ data: data.slice() }).promise;
-  state.pages = [];
-  state.objects = [];
-  state.selected = null;
-  state.fontFaces = {};
-  state.embeddedEditMap = await readEmbeddedEditMap(state.pdfDoc);
-  clearHistory();
-  $("#docName").value = (file?.name || "Document").replace(/\.pdf$/i, "");
-  await renderPages();
-  notify({ document: true, objects: true, selection: true, history: true });
+export async function loadPdf(bytes, name) {
+  const loadId = ++latestLoad;
+  const pdfBytes = new Uint8Array(bytes);
+  const pdfDoc = await openDocument(pdfBytes);
+
+  const pages = [];
+  const objects = [];
+  const fontFaces = {};
+  const wraps = [];
+  try {
+    const editMap = await readEmbeddedEditMap(pdfDoc);
+    for (let pageIndex = 0; pageIndex < pdfDoc.numPages; pageIndex += 1) {
+      const { wrap, pageSize, pageObjects } = await renderAndDetectPage(pdfDoc, pageIndex, editMap, fontFaces);
+      if (loadId !== latestLoad) {
+        await pdfDoc.destroy();
+        return null;
+      }
+      wraps.push(wrap);
+      pages.push(pageSize);
+      objects.push(...pageObjects);
+    }
+
+    const previousDoc = state.pdfDoc;
+    Object.assign(state, {
+      pdfBytes,
+      pdfDoc,
+      pages,
+      objects,
+      fontFaces,
+      embeddedEditMap: editMap,
+      selected: null,
+      history: [],
+      future: [],
+    });
+    $("#pages").replaceChildren(...wraps);
+    $("#docName").value = name;
+    notify({ document: true, objects: true, selection: true, history: true });
+    // Release the previous document's worker-side resources.
+    previousDoc?.destroy();
+  } catch (error) {
+    pdfDoc.destroy();
+    throw error;
+  }
 
   return {
-    elementCount: state.objects.length,
-    flattenedRegionCount: state.objects.filter((object) => object.flattenedRegion).length,
+    elementCount: objects.length,
+    flattenedRegionCount: objects.filter((object) => object.flattenedRegion).length,
   };
 }

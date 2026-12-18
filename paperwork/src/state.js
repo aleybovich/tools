@@ -21,9 +21,6 @@ export const state = {
   zoom: 1,
   history: [],
   future: [],
-  drag: null,
-  /** Id of the PDF image the next chosen image file should replace. */
-  replaceTarget: null,
   /** Raw PDF font name -> CSS family PDF.js registered for it. */
   fontFaces: {},
   /** Edit map attached to a PDF previously exported by Paperwork. */

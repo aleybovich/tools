@@ -1,14 +1,15 @@
 /** Entry point: wires the DOM to the editor modules. */
 
+import { deleteObject } from "./commands.js";
 import { exportPdf } from "./export.js";
 import { redo, undo } from "./history.js";
-import { loadPdf } from "./pdf/loader.js";
-import { openProject, saveProject } from "./project.js";
+import { loadPdf, PasswordProtectedError } from "./pdf/loader.js";
+import { InvalidProjectError, openProject, saveProject } from "./project.js";
 import { select, selectedObject, state, subscribe } from "./state.js";
 import { $ } from "./utils/dom.js";
-import { initInsertControls } from "./ui/insert.js";
+import { chooseImage, initInsertControls, openTableDialog } from "./ui/insert.js";
 import { initPointerInteractions } from "./ui/pointer.js";
-import { propertyAction, renderProperties } from "./ui/properties-panel.js";
+import { renderProperties } from "./ui/properties-panel.js";
 import { renderObjects, renderSelection } from "./ui/renderer.js";
 import { toast } from "./ui/toast.js";
 import { initToolbar, setTool } from "./ui/tools.js";
@@ -31,31 +32,44 @@ subscribe((change) => {
   if (change.document) renderDocumentChrome();
   if (change.objects) renderObjects();
   else if (change.selection) renderSelection();
-  if (change.objects || change.selection) renderProperties();
+  if (change.document || change.objects || change.selection) renderProperties();
   if (change.history) renderHistoryButtons();
 });
 
+const isPdfFile = (file) => file.type === "application/pdf" || /\.pdf$/i.test(file.name);
+
 async function openPdfFile(file) {
+  toast("Opening PDF...");
   try {
-    const { elementCount, flattenedRegionCount } = await loadPdf(file);
-    const rasterNote = flattenedRegionCount
-      ? ` (${flattenedRegionCount} recovered from flattened page pixels)`
+    const bytes = new Uint8Array(await file.arrayBuffer());
+    const loaded = await loadPdf(bytes, file.name.replace(/\.pdf$/i, ""));
+    if (!loaded) return;
+    const rasterNote = loaded.flattenedRegionCount
+      ? ` (${loaded.flattenedRegionCount} recovered from flattened page pixels)`
       : "";
-    toast(`Ready - ${elementCount} PDF elements are selectable${rasterNote}`);
+    toast(`Ready - ${loaded.elementCount} PDF elements are selectable${rasterNote}`);
   } catch (error) {
     console.error(error);
-    toast("Could not open this PDF");
+    toast(error instanceof PasswordProtectedError ? error.message : "Could not open this PDF");
   }
 }
 
-async function onProjectChosen(event) {
+async function openProjectFile(file) {
+  toast("Opening project...");
   try {
-    await openProject(event.target.files[0]);
+    await openProject(file);
     toast("Project reopened");
   } catch (error) {
     console.error(error);
-    toast("Invalid project file");
+    toast(error instanceof InvalidProjectError ? error.message : "Could not open this project");
   }
+}
+
+/** Call `open` with the chosen file, and reset the input so the same file can be chosen again. */
+function onFileChosen(input, open) {
+  const file = input.files[0];
+  input.value = "";
+  if (file) open(file);
 }
 
 function onSaveProject() {
@@ -73,26 +87,42 @@ async function onExport() {
   toast("Building sanitized editable PDF...");
   button.disabled = true;
   try {
-    await exportPdf();
-    toast("Sanitized editable PDF exported");
+    const { unsupportedCharacters } = await exportPdf();
+    toast(unsupportedCharacters.length
+      ? `Exported, but no font could draw: ${unsupportedCharacters.slice(0, 12).join(" ")} (shown as ?)`
+      : "Sanitized editable PDF exported");
   } catch (error) {
     console.error(error);
     toast(error?.message || "Export failed");
   } finally {
-    button.disabled = false;
+    button.disabled = !state.pdfDoc;
   }
 }
 
+/** Whether a key press is being typed into a control rather than aimed at the page. */
+function isTypingTarget(target) {
+  return target.isContentEditable || target.matches("input, textarea, select");
+}
+
 function onKeyDown(event) {
-  if (event.target.matches("input,textarea,[contenteditable=true]")) return;
+  if (isTypingTarget(event.target) || $("#tableDialog").open) return;
   if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === "z") {
     event.preventDefault();
     if (event.shiftKey) redo();
     else undo();
+    return;
+  }
+  if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === "y") {
+    event.preventDefault();
+    redo();
+    return;
   }
   if (event.key === "Delete" || event.key === "Backspace") {
     const object = selectedObject();
-    if (object) propertyAction("delete", object);
+    if (object) {
+      event.preventDefault();
+      deleteObject(object);
+    }
   }
   if (event.key === "Escape") {
     select(null);
@@ -116,32 +146,36 @@ function initFileDrop() {
   }
   stage.addEventListener("drop", (event) => {
     const file = event.dataTransfer.files[0];
-    if (file?.type === "application/pdf") openPdfFile(file);
+    if (!file) return;
+    if (isPdfFile(file)) openPdfFile(file);
+    else if (/\.paperwork$/i.test(file.name)) openProjectFile(file);
+    else toast("Drop a PDF or a .paperwork project");
   });
 }
 
 function init() {
-  initToolbar();
+  initToolbar({ image: () => chooseImage(), table: openTableDialog });
   initZoomControls();
   initPointerInteractions();
   initInsertControls();
   initFileDrop();
 
   const pdfInput = $("#pdfInput");
+  const projectInput = $("#projectInput");
   $("#loadPdfBtn").addEventListener("click", () => pdfInput.click());
   $("#emptyChooseBtn").addEventListener("click", () => pdfInput.click());
-  pdfInput.addEventListener("change", () => {
-    if (pdfInput.files[0]) openPdfFile(pdfInput.files[0]);
-  });
+  pdfInput.addEventListener("change", () => onFileChosen(pdfInput, openPdfFile));
 
   $("#saveProjectBtn").addEventListener("click", onSaveProject);
-  $("#openProjectBtn").addEventListener("click", () => $("#projectInput").click());
-  $("#projectInput").addEventListener("change", onProjectChosen);
+  $("#openProjectBtn").addEventListener("click", () => projectInput.click());
+  projectInput.addEventListener("change", () => onFileChosen(projectInput, openProjectFile));
 
   $("#exportBtn").addEventListener("click", onExport);
   $("#undoBtn").addEventListener("click", undo);
   $("#redoBtn").addEventListener("click", redo);
   document.addEventListener("keydown", onKeyDown);
+
+  renderProperties();
 }
 
 init();

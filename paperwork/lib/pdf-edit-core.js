@@ -12,7 +12,7 @@
 export { clamp, overlapWidth, rectangleOverlap, sourceBounds } from "./geometry.js";
 export { cleanPdfFontName, normalizedFontKey } from "./fonts.js";
 export { groupTextObjectsIntoParagraphs, normalizeGroupedParagraphText } from "./paragraphs.js";
-export { isMultilineTextObject, wrapTextLines } from "./text-layout.js";
+export { isMultilineTextObject, layoutWrappedText, PLAIN_TEXT_LAYOUT, wrapTextLines } from "./text-layout.js";
 export { applyRowCollapse } from "./row-collapse.js";
 export {
   buildSanitizedEditablePdf,

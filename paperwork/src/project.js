@@ -5,7 +5,9 @@
 
 import { PROJECT_FORMAT, PROJECT_VERSION } from "./constants.js";
 import { loadPdf } from "./pdf/loader.js";
+import { sanitizeProjectObjects } from "./project-schema.js";
 import { notify, state } from "./state.js";
+import { base64ToBytes, bytesToBase64 } from "./utils/bytes.js";
 import { $, downloadBlob } from "./utils/dom.js";
 
 /** Projects before this version did not store text appearance; it is re-detected from the PDF. */
@@ -30,6 +32,14 @@ const APPEARANCE_KEYS = [
   "align",
 ];
 
+/** Thrown when a file is not a project this version of the editor can open. */
+export class InvalidProjectError extends Error {
+  constructor(message = "Invalid project file") {
+    super(message);
+    this.name = "InvalidProjectError";
+  }
+}
+
 /** File-system-safe name derived from the document title. */
 export function safeFileName() {
   return ($("#docName").value || "document").replace(/[^a-z0-9._-]+/gi, "-");
@@ -40,10 +50,17 @@ export function saveProject() {
     format: PROJECT_FORMAT,
     version: PROJECT_VERSION,
     name: $("#docName").value,
-    pdf: Array.from(state.pdfBytes),
+    pdfBase64: bytesToBase64(state.pdfBytes),
     objects: state.objects,
   };
   downloadBlob(new Blob([JSON.stringify(project)], { type: "application/json" }), `${safeFileName()}.paperwork`);
+}
+
+/** The source PDF of a project: base64 since version 8, a plain number array before that. */
+function readProjectPdf(project) {
+  if (typeof project.pdfBase64 === "string") return base64ToBytes(project.pdfBase64);
+  if (Array.isArray(project.pdf)) return new Uint8Array(project.pdf);
+  throw new InvalidProjectError("The project does not contain a PDF");
 }
 
 /**
@@ -52,11 +69,15 @@ export function saveProject() {
  */
 function rehydrateEmbeddedFonts(objects, fontFaces) {
   for (const object of objects) {
-    if ((object.type !== "pdfText" && object.type !== "text") || !object.fontRawName) continue;
-    const currentFamily = fontFaces[object.fontRawName];
+    if (object.type !== "pdfText" && object.type !== "text") continue;
+    const currentFamily = object.fontRawName && fontFaces[object.fontRawName];
     if (currentFamily) {
       object.fontCssFamily = currentFamily;
       object.usesEmbeddedFont = true;
+    } else {
+      // The saved face name belongs to a past session and may now name a different font.
+      delete object.fontCssFamily;
+      object.usesEmbeddedFont = false;
     }
   }
 }
@@ -65,33 +86,44 @@ function rehydrateEmbeddedFonts(objects, fontFaces) {
 function migrateProjectObjects(savedObjects, detectedObjects, projectVersion) {
   const detectedText = detectedObjects.filter((object) => object.type === "pdfText");
 
-  return savedObjects.map((savedObject) => {
-    const needsReflow = savedObject.type === "pdfText"
-      && savedObject.multiline
-      && savedObject.paragraphLines?.length > 1
+  return savedObjects.map((saved) => {
+    if (saved.type !== "pdfText") return saved;
+    const needsReflow = saved.multiline
+      && saved.paragraphLines?.length > 1
       && projectVersion < FIRST_VERSION_WITH_REFLOWED_PARAGRAPHS;
-    const saved = needsReflow
-      ? { ...savedObject, text: String(savedObject.text || "").replace(/\s*[\r\n]+\s*/g, " ") }
-      : savedObject;
-    if (saved.type !== "pdfText" || projectVersion >= FIRST_VERSION_WITH_SAVED_APPEARANCE) return saved;
+    if (needsReflow) saved.text = saved.text.replace(/\s*[\r\n]+\s*/g, " ");
+    if (projectVersion >= FIRST_VERSION_WITH_SAVED_APPEARANCE) return saved;
+
     const match = detectedText.find((candidate) => (
       candidate.page === saved.page
       && Math.abs(candidate.sourceX - saved.sourceX) <= 2
       && Math.abs(candidate.sourceY - saved.sourceY) <= 2
     ));
-    if (!match) return saved;
-    APPEARANCE_KEYS.forEach((key) => { saved[key] = match[key]; });
+    if (match) APPEARANCE_KEYS.forEach((key) => { saved[key] = match[key]; });
     return saved;
   });
 }
 
 /** Open a project file: load its PDF, then replace the detected objects with the saved ones. */
 export async function openProject(file) {
-  const project = JSON.parse(await file.text());
-  if (project.format !== PROJECT_FORMAT) throw new Error("Invalid project");
-  await loadPdf({ name: `${project.name}.pdf` }, new Uint8Array(project.pdf));
-  state.objects = migrateProjectObjects(project.objects || [], state.objects, project.version || 1);
+  let project;
+  try {
+    project = JSON.parse(await file.text());
+  } catch {
+    throw new InvalidProjectError();
+  }
+  if (project?.format !== PROJECT_FORMAT) throw new InvalidProjectError();
+  const version = Number(project.version) || 1;
+  if (version > PROJECT_VERSION) {
+    throw new InvalidProjectError("This project was saved by a newer version of Paperwork");
+  }
+
+  const name = typeof project.name === "string" && project.name ? project.name : "Document";
+  const loaded = await loadPdf(readProjectPdf(project), name);
+  if (!loaded) return;
+
+  const saved = sanitizeProjectObjects(project.objects, state.pages.length);
+  state.objects = migrateProjectObjects(saved, state.objects, version);
   rehydrateEmbeddedFonts(state.objects, state.fontFaces);
-  $("#docName").value = project.name;
   notify({ objects: true });
 }

@@ -7,21 +7,23 @@
 
 import { clamp, rectangleOverlap } from "../../lib/geometry.js";
 import { collectVisibleTextObjects } from "../../lib/export-pdf.js";
-import { isMultilineTextObject } from "../../lib/text-layout.js";
+import { isMultilineTextObject, PLAIN_TEXT_LAYOUT } from "../../lib/text-layout.js";
 import {
   EDIT_MAP_FILE,
   EDIT_MAP_SCHEMA,
   EDIT_MAP_VERSION,
   FALLBACK_TEXT_COLOR,
+  FONT_SIZE_MAX,
   TEXT_ALIGNMENTS,
 } from "../constants.js";
+import { usesMatchedStyle } from "../object-types.js";
 import { uid } from "../utils/id.js";
 import { readableFontName } from "./fonts.js";
 
 const SUPPORTED_VERSIONS = [1, 2, 3];
 /** Edit maps before this version stored paragraphs with hard line breaks. */
 const FIRST_VERSION_WITH_REFLOWED_PARAGRAPHS = 3;
-/** How far (editor px) detected text may sit from its saved position and still match. */
+/** Slack (editor px) when testing whether detected text lies inside a saved box. */
 const POSITION_TOLERANCE = 3;
 
 /** Read and validate the edit map attached to a PDF.js document, or return null. */
@@ -59,7 +61,7 @@ const alignmentOr = (value, fallback) => (TEXT_ALIGNMENTS.includes(value) ? valu
 
 /** Build a `pdfText` object from an edit-map entry that was not detected on the page. */
 function textObjectFromSavedEntry(saved, text, pageIndex, box) {
-  const fontSize = clamp(Number(saved.fontSize) || 12, 6, 192);
+  const fontSize = clamp(Number(saved.fontSize) || 12, 1, FONT_SIZE_MAX);
   const rawName = saved.fontRawName || saved.fontFamily || "Arial";
   return {
     id: uid(),
@@ -94,41 +96,99 @@ function textObjectFromSavedEntry(saved, text, pageIndex, box) {
   };
 }
 
+const normalizeWhitespace = (text) => String(text).replace(/\s+/g, " ").trim();
+
+function centerIsInside(object, box) {
+  const centerX = object.x + object.w / 2;
+  const centerY = object.y + object.h / 2;
+  return centerX >= box.x - POSITION_TOLERANCE
+    && centerX <= box.x + box.w + POSITION_TOLERANCE
+    && centerY >= box.y - POSITION_TOLERANCE
+    && centerY <= box.y + box.h + POSITION_TOLERANCE;
+}
+
+/** Validate one edit-map entry for a page, or return null when it is unusable. */
+function readSavedEntry(saved, editMap, pageIndex, pageSize) {
+  if (saved?.page !== pageIndex || saved.type !== "text") return null;
+  if (typeof saved.text !== "string" || !saved.text.trim()) return null;
+  const box = { x: Number(saved.x), y: Number(saved.y), w: Number(saved.w), h: Number(saved.h) };
+  const { x, y, w, h } = box;
+  if (![x, y, w, h].every(Number.isFinite) || w < 1 || h < 1) return null;
+  if (x >= pageSize.width || y >= pageSize.height || x + w <= 0 || y + h <= 0) return null;
+  const text = saved.multiline && editMap.version < FIRST_VERSION_WITH_REFLOWED_PARAGRAPHS
+    ? saved.text.replace(/\s*[\r\n]+\s*/g, " ")
+    : saved.text;
+  return { saved, box, text, normalizedText: normalizeWhitespace(text) };
+}
+
+/** Copy the styling that detection cannot recover from a saved entry onto a detected run. */
+function applySavedStyle(detected, { saved, box }) {
+  detected.align = alignmentOr(saved.align, detected.align);
+  detected.textOpacity = clamp(Number(saved.textOpacity) || detected.textOpacity || 1, 0.1, 1);
+  detected.lineHeight = Number(saved.lineHeight) || detected.lineHeight;
+  detected.restoredFromEditMap = true;
+  if (saved.multiline && !detected.multiline) {
+    // A wrapping box whose text happens to fit on one line: keep the box it wraps in.
+    Object.assign(detected, box, { sourceX: box.x, sourceY: box.y, sourceW: box.w, sourceH: box.h });
+    if (Number(saved.baselineOffset) > 0) detected.baselineOffset = Number(saved.baselineOffset);
+    detected.multiline = true;
+  }
+}
+
 /**
- * Apply an edit map to one page's detected objects.
+ * Apply an edit map to one page's detected objects and return the resulting
+ * object list.
  *
- * Saved entries that match detected text restore its alignment, opacity, and
- * line metrics in place; entries with no match are returned as new `pdfText`
- * objects for the caller to add.
+ * Each saved entry describes one piece of visible text. Where detection found
+ * the same text as a single run, the run is kept and only gains the saved
+ * styling. Where the entry was drawn as several runs (wrapped text), those
+ * runs are replaced by one restored paragraph. Entries detection could not
+ * find at all are restored as new objects.
  */
 export function restoreEditMapObjects(editMap, pageObjects, pageIndex, pageSize) {
-  if (!editMap || !pageSize) return [];
-  return editMap.objects.filter((saved) => saved?.page === pageIndex).flatMap((saved) => {
-    const box = { x: Number(saved.x), y: Number(saved.y), w: Number(saved.w), h: Number(saved.h) };
-    const { x, y, w, h } = box;
-    if (![x, y, w, h].every(Number.isFinite) || w < 1 || h < 1) return [];
-    if (x >= pageSize.width || y >= pageSize.height || x + w <= 0 || y + h <= 0) return [];
-    if (saved.type !== "text" || typeof saved.text !== "string" || !saved.text.trim()) return [];
+  if (!editMap) return pageObjects;
+  const entries = editMap.objects
+    .map((saved) => readSavedEntry(saved, editMap, pageIndex, pageSize))
+    .filter(Boolean);
+  const detectedText = pageObjects.filter((object) => object.type === "pdfText" && !object.flattenedRegion);
+  const claimed = new Set();
+  const replaced = new Set();
+  const restored = [];
 
-    const text = saved.multiline && editMap.version < FIRST_VERSION_WITH_REFLOWED_PARAGRAPHS
-      ? saved.text.replace(/\s*[\r\n]+\s*/g, " ")
-      : saved.text;
-    const detected = pageObjects.find((object) => (
-      object.type === "pdfText"
-      && !object.flattenedRegion
-      && object.text === text
-      && Math.abs(object.x - x) <= POSITION_TOLERANCE
-      && Math.abs(object.y - y) <= POSITION_TOLERANCE
+  // First give every entry the chance to claim its exact single-run match, so
+  // a large box cannot swallow a neighbour that has an entry of its own.
+  const unmatched = entries.filter((entry) => {
+    const match = detectedText.find((object) => (
+      !claimed.has(object)
+      && normalizeWhitespace(object.text) === entry.normalizedText
+      && centerIsInside(object, entry.box)
     ));
-    if (!detected) return [textObjectFromSavedEntry(saved, text, pageIndex, box)];
-
-    detected.align = alignmentOr(saved.align, detected.align);
-    detected.textOpacity = clamp(Number(saved.textOpacity) || detected.textOpacity || 1, 0.1, 1);
-    detected.lineHeight = Number(saved.lineHeight) || detected.lineHeight;
-    detected.multiline = Boolean(saved.multiline || detected.multiline);
-    detected.restoredFromEditMap = true;
-    return [];
+    if (!match) return true;
+    claimed.add(match);
+    applySavedStyle(match, entry);
+    return false;
   });
+
+  for (const entry of unmatched) {
+    const lines = detectedText.filter((object) => (
+      !claimed.has(object)
+      && centerIsInside(object, entry.box)
+      && entry.normalizedText.includes(normalizeWhitespace(object.text))
+    ));
+    const object = textObjectFromSavedEntry(entry.saved, entry.text, pageIndex, entry.box);
+    if (lines.length) {
+      // Keep the detected font face so the paragraph still renders in the PDF's own font.
+      const { fontRawName, fontDisplayName, fontFamily, fontCssFamily, usesEmbeddedFont } = lines[0];
+      Object.assign(object, { fontRawName, fontDisplayName, fontFamily, fontCssFamily, usesEmbeddedFont });
+    }
+    for (const line of lines) {
+      claimed.add(line);
+      replaced.add(line);
+    }
+    restored.push(object);
+  }
+
+  return [...pageObjects.filter((object) => !replaced.has(object)), ...restored];
 }
 
 /**
@@ -151,6 +211,38 @@ export function withoutRegionsCoveredBySemanticObjects(pageObjects) {
 }
 
 /**
+ * The box and metrics a text object is actually drawn with, in the terms used
+ * for PDF text (no padding, explicit baseline). Text boxes added in the
+ * editor are padded and wrap to their width, so they are described as the
+ * equivalent wrapping paragraph.
+ */
+function drawnTextGeometry(object) {
+  if (usesMatchedStyle(object)) {
+    return {
+      x: object.x,
+      y: object.y,
+      w: object.w,
+      h: object.h,
+      baselineOffset: object.baselineOffset,
+      lineHeight: object.lineHeight,
+      multiline: isMultilineTextObject(object),
+    };
+  }
+  const { paddingX, paddingY, baseline, lineHeight } = PLAIN_TEXT_LAYOUT;
+  const baselineOffset = object.fontSize * 0.9;
+  const y = object.y + paddingY + object.fontSize * baseline - baselineOffset;
+  return {
+    x: object.x + paddingX,
+    y,
+    w: Math.max(1, object.w - paddingX * 2),
+    h: Math.max(1, object.y + object.h - y),
+    baselineOffset,
+    lineHeight: object.fontSize * lineHeight,
+    multiline: true,
+  };
+}
+
+/**
  * Describe the final visible text for embedding in an exported PDF. Only
  * text that survives export is included, so removed content never leaks
  * through the attachment.
@@ -164,10 +256,7 @@ export function buildEditMap(objects, pages) {
     objects: collectVisibleTextObjects(objects).map((object) => ({
       type: "text",
       page: object.page,
-      x: object.x,
-      y: object.y,
-      w: object.w,
-      h: object.h,
+      ...drawnTextGeometry(object),
       text: object.text,
       fontSize: object.fontSize,
       color: object.color,
@@ -176,14 +265,11 @@ export function buildEditMap(objects, pages) {
       fontFamily: object.fontFamily,
       fontWeight: object.fontWeight,
       fontStyle: object.fontStyle,
-      baselineOffset: object.baselineOffset,
       fontAscent: object.fontAscent,
       fontDescent: object.fontDescent,
       textScaleX: object.textScaleX,
       textOpacity: object.textOpacity,
       textRotation: object.textRotation,
-      lineHeight: object.lineHeight,
-      multiline: isMultilineTextObject(object),
       align: object.align,
     })),
   };

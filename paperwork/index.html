@@ -13,38 +13,38 @@
       <span class="divider"></span>
       <input id="docName" class="docname" value="Untitled document" aria-label="Document name">
       <div class="spacer"></div>
-      <button id="undoBtn" class="btn icon" title="Undo (Ctrl/Cmd+Z)" disabled>↶</button>
-      <button id="redoBtn" class="btn icon" title="Redo (Ctrl/Cmd+Shift+Z)" disabled>↷</button>
+      <button id="undoBtn" type="button" class="btn icon" title="Undo (Ctrl/Cmd+Z)" aria-label="Undo" disabled>↶</button>
+      <button id="redoBtn" type="button" class="btn icon" title="Redo (Ctrl/Cmd+Shift+Z)" aria-label="Redo" disabled>↷</button>
       <span class="divider hide-small"></span>
-      <button id="openProjectBtn" class="btn hide-small">Open project</button>
-      <button id="saveProjectBtn" class="btn hide-small">Save project</button>
-      <button id="exportBtn" class="btn primary" title="Creates a sanitized PDF with genuine editable text" disabled>Export PDF</button>
+      <button id="openProjectBtn" type="button" class="btn hide-small">Open project</button>
+      <button id="saveProjectBtn" type="button" class="btn hide-small">Save project</button>
+      <button id="exportBtn" type="button" class="btn primary" title="Creates a sanitized PDF with genuine editable text" disabled>Export PDF</button>
     </header>
 
     <div class="workspace">
       <nav class="tools" aria-label="Editing tools">
-        <button class="tool active" data-tool="select" title="Select">
+        <button type="button" class="tool active" data-tool="select" title="Select and edit" aria-pressed="true">
           <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><path d="m5 3 13 9-6 1-3 6z"></path></svg>
           Select
         </button>
-        <button class="tool" data-tool="text" title="Add text">
+        <button type="button" class="tool" data-tool="text" title="Add text">
           <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><path d="M5 5h14M12 5v14M8 19h8"></path></svg>
           Text
         </button>
-        <button class="tool" data-tool="whiteout" title="Cover existing content">
+        <button type="button" class="tool" data-tool="whiteout" title="Cover existing content">
           <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><path d="m4 15 9-9 5 5-9 9H4zM14 19h6"></path></svg>
           Erase
         </button>
-        <button class="tool" data-tool="image" title="Add image">
+        <button type="button" class="tool" data-tool="image" title="Add image">
           <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><rect x="3" y="4" width="18" height="16" rx="2"></rect><circle cx="9" cy="10" r="2"></circle><path d="m4 18 5-5 3 3 3-4 5 6"></path></svg>
           Image
         </button>
-        <button class="tool" data-tool="table" title="Add editable table">
+        <button type="button" class="tool" data-tool="table" title="Add editable table">
           <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><rect x="3" y="4" width="18" height="16" rx="1"></rect><path d="M3 10h18M9 4v16M15 4v16"></path></svg>
           Table
         </button>
         <div class="tool-sep"></div>
-        <button id="loadPdfBtn" class="tool" title="Open PDF">
+        <button id="loadPdfBtn" type="button" class="tool" title="Open PDF">
           <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><path d="M12 3v12m0 0 4-4m-4 4-4-4M4 19h16"></path></svg>
           Open PDF
         </button>
@@ -52,9 +52,9 @@
 
       <section class="stage-wrap">
         <div class="stagebar">
-          <button id="zoomOut" class="btn icon" aria-label="Zoom out">−</button>
+          <button id="zoomOut" type="button" class="btn icon" aria-label="Zoom out">−</button>
           <span id="zoomLabel" class="zoom">100%</span>
-          <button id="zoomIn" class="btn icon" aria-label="Zoom in">+</button>
+          <button id="zoomIn" type="button" class="btn icon" aria-label="Zoom in">+</button>
           <span class="divider"></span>
           <span id="pageLabel" class="zoom">0 pages</span>
         </div>
@@ -64,14 +64,14 @@
               <svg width="32" height="32" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6"><path d="M7 3h7l4 4v14H7z"></path><path d="M14 3v5h5M9 13h6M9 17h4"></path></svg>
             </div>
             <h1>Open a PDF to start editing</h1>
-            <p>Your file is processed locally in this browser. Drop a PDF here or choose one.</p>
-            <button class="btn primary" id="emptyChooseBtn">Choose PDF</button>
+            <p>Your file is processed locally in this browser. Drop a PDF or a .paperwork project here, or choose a PDF.</p>
+            <button type="button" class="btn primary" id="emptyChooseBtn">Choose PDF</button>
           </div>
           <div id="pages" class="pages"></div>
         </div>
       </section>
 
-      <aside class="sidebar">
+      <aside class="sidebar" aria-label="Properties">
         <div class="panel-head">Properties</div>
         <div id="properties" class="panel-empty">Select an object to edit its properties.</div>
       </aside>
@@ -80,22 +80,22 @@
 
   <div id="status" class="status" role="status" aria-live="polite">Ready</div>
 
-  <div id="tableModal" class="modal-backdrop" role="dialog" aria-modal="true" aria-labelledby="tableTitle">
-    <div class="modal">
+  <dialog id="tableDialog" class="modal" aria-labelledby="tableTitle">
+    <form method="dialog">
       <h2 id="tableTitle">Add a table</h2>
       <p>Create an editable table overlay. Place it over existing content after covering that content with Erase.</p>
       <div class="row">
-        <div class="field"><label for="tableRows">Rows</label><input id="tableRows" type="number" min="1" max="30" value="3"></div>
-        <div class="field"><label for="tableCols">Columns</label><input id="tableCols" type="number" min="1" max="12" value="3"></div>
+        <div class="field"><label for="tableRows">Rows</label><input id="tableRows" type="number" min="1" max="30" value="3" required></div>
+        <div class="field"><label for="tableCols">Columns</label><input id="tableCols" type="number" min="1" max="12" value="3" required></div>
       </div>
       <div class="modal-actions">
-        <button id="cancelTable" class="btn">Cancel</button>
-        <button id="confirmTable" class="btn primary">Add table</button>
+        <button class="btn" value="cancel" formnovalidate>Cancel</button>
+        <button class="btn primary" value="confirm">Add table</button>
       </div>
-    </div>
-  </div>
+    </form>
+  </dialog>
 
-  <input id="pdfInput" type="file" accept="application/pdf" hidden>
+  <input id="pdfInput" type="file" accept="application/pdf,.pdf" hidden>
   <input id="imageInput" type="file" accept="image/*" hidden>
   <input id="projectInput" type="file" accept="application/json,.paperwork" hidden>
   <script src="./vendor/fontkit.umd.min.js"></script>

@@ -2,9 +2,15 @@
 
 import { applyRowCollapse } from "../../lib/row-collapse.js";
 import { isMultilineTextObject } from "../../lib/text-layout.js";
-import { describeObject, isImportedGraphic, isImportedObject, isTextObject } from "../object-types.js";
+import {
+  describeObject,
+  isImportedGraphic,
+  isImportedObject,
+  isRotatedText,
+  isTextObject,
+} from "../object-types.js";
 import { state } from "../state.js";
-import { $$, escapeHtml } from "../utils/dom.js";
+import { $$, el } from "../utils/dom.js";
 import { appendPdfTextPreview, hasCanvasPreview } from "./text-preview.js";
 
 /** Find the element currently rendered for an object. */
@@ -41,6 +47,16 @@ function renderRowCollapsePreview(layer, pageIndex) {
   layer.append(preview);
 }
 
+/**
+ * Rotate an element like its text: about the start of the baseline, which is
+ * `originX`/`originY` inside the element's box.
+ */
+function applyTextRotation(element, object, originX = 0, originY = object.baselineOffset || object.fontSize * 0.9) {
+  if (!isRotatedText(object)) return;
+  element.style.transformOrigin = `${originX}px ${originY}px`;
+  element.style.transform = `rotate(${object.textRotation}deg)`;
+}
+
 /** White patch hiding where a moved, edited, or removed PDF element was originally painted. */
 function createSourceCover(object) {
   const cover = document.createElement("div");
@@ -53,6 +69,10 @@ function createSourceCover(object) {
     width: `${object.sourceW + horizontalPadding * 2}px`,
     height: `${object.sourceH + verticalPadding * 2}px`,
   });
+  if (object.type === "pdfText") {
+    const baseline = object.baselineOffset || object.fontSize * 0.9;
+    applyTextRotation(cover, object, horizontalPadding, verticalPadding + baseline);
+  }
   return cover;
 }
 
@@ -87,12 +107,22 @@ function applyTextAppearance(element, object, multiline) {
     textAlign: object.align,
     lineHeight,
   });
+  applyTextRotation(element, object);
   if (hasCanvasPreview(object)) appendPdfTextPreview(element, object);
 }
 
-function tableMarkup(cells) {
-  const rows = cells.map((row) => `<tr>${row.map((cell) => `<td>${escapeHtml(cell)}</td>`).join("")}</tr>`);
-  return `<table><tbody>${rows.join("")}</tbody></table>`;
+/** Largest table font (px) and its share of the row height; mirrors the PDF export. */
+const TABLE_FONT_SIZE = 10;
+const TABLE_FONT_ROW_RATIO = 0.42;
+
+function createTable(object) {
+  const fontSize = Math.min(TABLE_FONT_SIZE, (object.h / object.cells.length) * TABLE_FONT_ROW_RATIO);
+  const rows = object.cells.map((row) => el("tr", {}, row.map((cell) => el("td", {}, cell))));
+  // The export draws equal rows; without a height, empty rows would collapse here.
+  for (const row of rows) row.style.height = `${100 / rows.length}%`;
+  const table = el("table", {}, el("tbody", {}, rows));
+  table.style.fontSize = `${fontSize}px`;
+  return table;
 }
 
 function createObjectElement(object) {
@@ -106,9 +136,9 @@ function createObjectElement(object) {
   if (isTextObject(object)) applyTextAppearance(element, object, multiline);
   if (object.type === "whiteout") element.style.background = object.color;
   if (object.type === "image" || (isImportedGraphic(object) && object.modified)) {
-    element.style.backgroundImage = `url(${object.src})`;
+    element.style.backgroundImage = `url("${object.src}")`;
   }
-  if (object.type === "table") element.innerHTML = tableMarkup(object.cells);
+  if (object.type === "table") element.append(createTable(object));
 
   const handle = document.createElement("i");
   handle.className = "handle se";
@@ -120,7 +150,7 @@ function createObjectElement(object) {
 export function renderObjects() {
   const layers = $$(".overlay-layer");
   layers.forEach((layer, pageIndex) => {
-    layer.innerHTML = "";
+    layer.replaceChildren();
     renderRowCollapsePreview(layer, pageIndex);
   });
 

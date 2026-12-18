@@ -1,243 +1,377 @@
-/** The properties sidebar for the selected object. */
+/**
+ * The properties sidebar for the selected object.
+ *
+ * Fields apply as soon as they are changed (Enter, Tab, or leaving the
+ * field), each as one undo step. While the same object stays selected the
+ * panel is updated in place rather than rebuilt, so focus is never lost
+ * mid-edit.
+ */
 
 import { clamp } from "../../lib/geometry.js";
-import { FONT_SIZE_MAX, FONT_SIZE_MIN, NEW_TEXT_COLOR } from "../constants.js";
-import { commit, snapshot } from "../history.js";
+import {
+  applyStyleString,
+  deleteObject,
+  editTable,
+  removeDetectedRow,
+  updateObject,
+} from "../commands.js";
+import {
+  FONT_SIZE_MAX,
+  FONT_SIZE_MAX_PT,
+  FONT_SIZE_MIN,
+  FONT_SIZE_MIN_PT,
+  NEW_TEXT_COLOR,
+  RENDER_SCALE,
+  TEXT_ALIGNMENTS,
+} from "../constants.js";
 import { describeObject, isImportedObject, isTextObject, usesMatchedStyle } from "../object-types.js";
 import { selectedObject, state } from "../state.js";
-import { collapseDetectedRow, getDetectedRow, getDetectedTableGeometry } from "../table-rows.js";
-import { applyTextStyle, parseTextStyleDescriptor, textStyleDescriptor } from "../text-style.js";
-import { $, escapeHtml } from "../utils/dom.js";
-import { fitPdfTextBox } from "./text-preview.js";
+import { getDetectedTableGeometry } from "../table-rows.js";
+import { textStyleDescriptor } from "../text-style.js";
+import { $, el } from "../utils/dom.js";
+import { chooseImage } from "./insert.js";
 import { toast } from "./toast.js";
 
-/** Rebuild the properties panel for the current selection. */
+const HEX_COLOR = /^#[0-9a-f]{6}$/i;
+
+const toPoints = (pixels) => pixels / RENDER_SCALE;
+const toPixels = (points) => points * RENDER_SCALE;
+const formatNumber = (value, digits) => String(Number(value.toFixed(digits)));
+
+/** Parse a number field; blank or malformed input yields null. */
+function parseNumber(raw) {
+  const text = String(raw).trim();
+  if (!text) return null;
+  const value = Number(text);
+  return Number.isFinite(value) ? value : null;
+}
+
+/** A length stored in editor pixels and edited in PDF points. */
+function lengthField(key, label) {
+  return {
+    key,
+    label,
+    control: { type: "number", step: "0.1" },
+    read: (object) => formatNumber(toPoints(object[key]), 1),
+    write: (object, raw) => {
+      const points = parseNumber(raw);
+      if (points === null) return false;
+      object[key] = toPixels(points);
+      return true;
+    },
+  };
+}
+
+const colorField = (label) => ({
+  key: "color",
+  label,
+  control: { type: "color" },
+  read: (object) => (HEX_COLOR.test(object.color) ? object.color : NEW_TEXT_COLOR),
+  write: (object, raw) => {
+    if (!HEX_COLOR.test(raw)) return false;
+    object.color = raw.toLowerCase();
+    return true;
+  },
+});
+
+/**
+ * Field definitions: `read` formats the object's value for the control and
+ * `write` parses the control's value onto the object, returning false to
+ * reject it.
+ */
+const FIELDS = {
+  x: lengthField("x", "X (pt)"),
+  y: lengthField("y", "Y (pt)"),
+  w: lengthField("w", "Width"),
+  h: lengthField("h", "Height"),
+  text: {
+    key: "text",
+    label: "Text",
+    control: { tag: "textarea", rows: "4" },
+    read: (object) => object.text,
+    write: (object, raw) => {
+      object.text = raw;
+      return true;
+    },
+  },
+  fontSize: {
+    key: "fontSize",
+    label: "Size (pt)",
+    control: { type: "number", min: String(FONT_SIZE_MIN_PT), max: String(FONT_SIZE_MAX_PT), step: "0.5" },
+    read: (object) => formatNumber(toPoints(object.fontSize), 2),
+    write: (object, raw) => {
+      const points = parseNumber(raw);
+      if (points === null) return false;
+      const fontSize = clamp(toPixels(points), FONT_SIZE_MIN, FONT_SIZE_MAX);
+      // Detected text stores its baseline and line pitch in pixels; keep them in proportion.
+      const ratio = object.fontSize > 0 ? fontSize / object.fontSize : 1;
+      if (Number.isFinite(object.baselineOffset)) object.baselineOffset *= ratio;
+      if (Number.isFinite(object.lineHeight)) object.lineHeight *= ratio;
+      object.fontSize = fontSize;
+      return true;
+    },
+  },
+  textColor: colorField("Color"),
+  coverColor: colorField("Cover color"),
+  opacity: {
+    key: "opacity",
+    label: "Opacity %",
+    control: { type: "number", min: "10", max: "100", step: "1" },
+    read: (object) => String(Math.round((object.textOpacity ?? 1) * 100)),
+    write: (object, raw) => {
+      const percent = parseNumber(raw);
+      if (percent === null) return false;
+      object.textOpacity = clamp(percent / 100, 0.1, 1);
+      return true;
+    },
+  },
+  align: {
+    key: "align",
+    label: "Alignment",
+    control: { tag: "select", options: TEXT_ALIGNMENTS },
+    read: (object) => (TEXT_ALIGNMENTS.includes(object.align) ? object.align : "left"),
+    write: (object, raw) => {
+      if (!TEXT_ALIGNMENTS.includes(raw)) return false;
+      object.align = raw;
+      return true;
+    },
+  },
+};
+
+/** What the panel currently shows, so an unchanged selection can be refreshed in place. */
+let rendered = { signature: null, bindings: [] };
+
+function bind(node, read, property = "value") {
+  rendered.bindings.push({ node, read, property });
+  return node;
+}
+
+function refreshBindings(object) {
+  for (const { node, read, property } of rendered.bindings) {
+    // Never overwrite what the user is typing.
+    if (node === document.activeElement && property === "value") continue;
+    const value = read(object);
+    if (node[property] !== value) node[property] = value;
+  }
+}
+
+function createControl(field) {
+  const { tag = "input", options, ...attributes } = field.control;
+  const children = options ? options.map((option) => el("option", { value: option }, option)) : [];
+  return el(tag, attributes, children);
+}
+
+function createField(field, object) {
+  const control = bind(createControl(field), field.read);
+  control.value = field.read(object);
+  control.addEventListener("change", () => {
+    const target = selectedObject();
+    if (!target) return;
+    updateObject(target, () => field.write(target, control.value));
+    // Show the value as stored (clamped, rounded), also when it was rejected.
+    control.value = field.read(selectedObject() ?? target);
+  });
+  return el("div", { className: "field" }, el("label", {}, field.label, control));
+}
+
+function button(label, onClick, { className = "btn", wide = false } = {}) {
+  const node = el("button", { type: "button", className: wide ? `${className} wide` : className }, label);
+  node.addEventListener("click", onClick);
+  return node;
+}
+
+const helper = (text) => el("p", { className: "helper" }, text);
+const note = (text) => el("div", { className: "secure-note" }, text);
+
+/** Run a command against whatever is selected when the button is pressed. */
+function withSelection(action) {
+  return () => {
+    const object = selectedObject();
+    if (object) action(object);
+  };
+}
+
+async function copyTextStyle(styleInput) {
+  try {
+    await navigator.clipboard.writeText(styleInput.value);
+  } catch {
+    // Clipboard API unavailable (e.g. non-secure context): fall back to a manual selection copy.
+    styleInput.focus();
+    styleInput.select();
+    document.execCommand("copy");
+  }
+  toast("Text style copied");
+}
+
+function matchedFontSummary(object) {
+  const font = object.fontDisplayName || object.fontFamily || "embedded font";
+  const weight = object.fontWeight >= 700 ? "bold" : "regular";
+  return `Matched from PDF: ${font}, ${weight}, ${object.color || NEW_TEXT_COLOR}. `
+    + "Ink opacity is calibrated from the original rendered pixels.";
+}
+
+function textSection(object) {
+  const showsOpacity = usesMatchedStyle(object);
+  const styleInput = bind(
+    el("textarea", { rows: "5", spellcheck: false, "aria-label": "Reusable text style" }),
+    textStyleDescriptor,
+  );
+  styleInput.value = textStyleDescriptor(object);
+
+  const applyStyle = withSelection((target) => {
+    try {
+      applyStyleString(target, styleInput.value);
+      toast("Text style applied");
+    } catch {
+      toast("That text style string is not valid");
+    }
+  });
+
+  const nodes = [
+    createField(FIELDS.text, object),
+    el(
+      "div",
+      { className: `property-grid text-control-grid${showsOpacity ? " has-opacity" : ""}` },
+      createField(FIELDS.fontSize, object),
+      createField(FIELDS.textColor, object),
+      showsOpacity && createField(FIELDS.opacity, object),
+    ),
+    createField(FIELDS.align, object),
+    el("div", { className: "field" }, el("label", {}, "Reusable text style", styleInput)),
+    el(
+      "div",
+      { className: "text-style-actions" },
+      button("Copy style", () => copyTextStyle(styleInput)),
+      button("Apply style", applyStyle),
+    ),
+    helper(
+      "Copy this string from existing PDF text, paste it into another text box, then apply it. "
+      + "It includes the font, size, color, alignment, width scaling, baseline, and ink opacity.",
+    ),
+  ];
+  if (object.type === "pdfText") {
+    nodes.push(bind(helper(matchedFontSummary(object)), matchedFontSummary, "textContent"));
+  } else if (object.matchedTextStyle) {
+    nodes.push(helper(
+      "Using a copied PDF text style. The exact embedded font is reused while it is available "
+      + "in the opened PDF; otherwise the named fallback family is used.",
+    ));
+  }
+  return nodes;
+}
+
+function tableSection() {
+  const tableButton = (label, action) => button(label, withSelection((target) => editTable(target, action)));
+  return [
+    el(
+      "div",
+      { className: "table-actions" },
+      tableButton("+ Row", "add-row"),
+      tableButton("+ Column", "add-col"),
+      tableButton("− Row", "remove-row"),
+      tableButton("− Column", "remove-col"),
+    ),
+    helper("Double-click a cell to edit it."),
+  ];
+}
+
+function detectedRowSection() {
+  const remove = withSelection((target) => {
+    if (removeDetectedRow(target)) toast("Row removed and rows below shifted upward");
+    else toast("A complete table row and its boundaries were not detected");
+  });
+  return [
+    button("Remove detected table row", remove, { className: "btn danger", wide: true }),
+    helper(
+      "Removes the complete row band, including its upper separator, and shifts every detected "
+      + "row and total below it upward.",
+    ),
+  ];
+}
+
+function onDelete(object) {
+  const imported = isImportedObject(object);
+  deleteObject(object);
+  toast(imported ? "Element removed - Undo restores it" : "Object deleted");
+}
+
+function buildObjectPanel(object, hasDetectedRow) {
+  const nodes = [
+    el("div", { className: "group-label panel-title" }, describeObject(object)),
+    el(
+      "div",
+      { className: "property-grid geometry-grid", title: "Position and size in points, from the top-left of the page" },
+      ["x", "y", "w", "h"].map((key) => createField(FIELDS[key], object)),
+    ),
+  ];
+
+  if (object.flattenedRegion) {
+    nodes.push(note(
+      "This PDF page is a flattened image. This visual region can be moved, resized, or removed, "
+      + "but its text cannot be recovered without OCR.",
+    ));
+  }
+  if (object.invisible) {
+    nodes.push(note(
+      "This text is an invisible layer, typically OCR results over a scanned page. "
+      + "It stays invisible in the export unless you edit it.",
+    ));
+  }
+  if (isTextObject(object)) nodes.push(...textSection(object));
+  if (object.type === "whiteout") nodes.push(createField(FIELDS.coverColor, object));
+  if (object.type === "pdfImage") {
+    nodes.push(button("Replace image", withSelection((target) => chooseImage(target.id)), { wide: true }));
+  }
+  if (object.type === "pdfGraphic") {
+    nodes.push(helper(
+      "This is a painted vector region. You can move, resize, or remove it; its internal PDF path is not semantic.",
+    ));
+  }
+  if (hasDetectedRow) nodes.push(...detectedRowSection());
+  if (object.type === "table") nodes.push(...tableSection());
+
+  nodes.push(button(
+    isImportedObject(object) ? "Remove from PDF" : "Delete object",
+    withSelection(onDelete),
+    { className: "btn danger delete", wide: true },
+  ));
+  return nodes;
+}
+
+function buildEmptyPanel() {
+  if (!state.pdfDoc) return ["Select an object to edit its properties."];
+  return [
+    el("strong", {}, "Inspect PDF elements"),
+    el("p", {}, "Hover and click text, images, table borders, lines, or vector shapes."),
+    note("Export rebuilds visible text as genuine PDF text and omits deleted source glyphs."),
+  ];
+}
+
+/** Everything that decides which controls exist; values are refreshed separately. */
+function panelSignature(object, hasDetectedRow) {
+  if (!object) return state.pdfDoc ? "empty:document" : "empty";
+  return [
+    object.id,
+    object.type,
+    Boolean(object.flattenedRegion),
+    Boolean(object.invisible),
+    Boolean(object.matchedTextStyle),
+    hasDetectedRow,
+  ].join("|");
+}
+
+/** Show the selected object's properties, rebuilding the controls only when they differ. */
 export function renderProperties() {
   const panel = $("#properties");
   const object = selectedObject();
-  if (!object) {
-    panel.className = "panel-empty";
-    panel.innerHTML = state.pdfDoc
-      ? `<strong>Inspect PDF elements</strong><br><br>Hover and click text, images, table borders, lines, or vector shapes.<div class="secure-note">Export rebuilds visible text as genuine PDF text and omits deleted source glyphs.</div>`
-      : "Select an object to edit its properties.";
+  const hasDetectedRow = Boolean(object && getDetectedTableGeometry(object));
+  const signature = panelSignature(object, hasDetectedRow);
+
+  if (signature === rendered.signature) {
+    if (object) refreshBindings(object);
     return;
   }
-
-  panel.className = "panel";
-  const label = describeObject(object);
-  let html = `<div class="group-label" style="margin-bottom:12px">${label}</div>
-    <div class="property-grid geometry-grid">
-      <div class="field"><label>X</label><input data-prop="x" type="number" value="${Math.round(object.x)}"></div>
-      <div class="field"><label>Y</label><input data-prop="y" type="number" value="${Math.round(object.y)}"></div>
-      <div class="field"><label>Width</label><input data-prop="w" type="number" value="${Math.round(object.w)}"></div>
-      <div class="field"><label>Height</label><input data-prop="h" type="number" value="${Math.round(object.h)}"></div>
-    </div>`;
-
-  if (object.flattenedRegion) {
-    html += `<div class="secure-note">This PDF page is a flattened image. This visual region can be moved, resized, or removed, but its text cannot be recovered without OCR.</div>`;
-  }
-
-  if (isTextObject(object)) {
-    const showsOpacity = usesMatchedStyle(object);
-    const opacityField = showsOpacity
-      ? `<div class="field"><label>Opacity</label><input data-prop="textOpacityPercent" type="number" min="10" max="100" step="1" value="${Math.round((object.textOpacity ?? 1) * 100)}"></div>`
-      : "";
-    html += `<div class="field"><label>Text</label><textarea data-prop="text" rows="4">${escapeHtml(object.text)}</textarea></div>
-      <div class="property-grid text-control-grid${showsOpacity ? " has-opacity" : ""}">
-        <div class="field"><label>Font size</label><input data-prop="fontSize" type="number" min="${FONT_SIZE_MIN}" max="${FONT_SIZE_MAX}" value="${object.fontSize}"></div>
-        <div class="field"><label>Color</label><input data-prop="color" type="color" value="${object.color}"></div>
-        ${opacityField}
-      </div>
-      <div class="field"><label>Alignment</label><select data-prop="align">
-        <option ${object.align === "left" ? "selected" : ""}>left</option>
-        <option ${object.align === "center" ? "selected" : ""}>center</option>
-        <option ${object.align === "right" ? "selected" : ""}>right</option>
-      </select></div>
-      <div class="field"><label>Reusable text style</label><textarea data-text-style rows="5" spellcheck="false">${escapeHtml(textStyleDescriptor(object))}</textarea></div>
-      <div class="text-style-actions">
-        <button class="btn" data-action="copy-text-style">Copy style</button>
-        <button class="btn" data-action="apply-text-style">Apply style</button>
-      </div>
-      <p class="helper">Copy this string from existing PDF text, paste it into another text box, then apply it. It includes the font, size, color, alignment, width scaling, baseline, and ink opacity.</p>`;
-    if (object.type === "pdfText") {
-      html += `<p class="helper">Matched from PDF: ${escapeHtml(object.fontDisplayName || object.fontFamily || "embedded font")}, ${object.fontWeight >= 700 ? "bold" : "regular"}, ${escapeHtml(object.color || NEW_TEXT_COLOR)}. Ink opacity is calibrated from the original rendered pixels.</p>`;
-    } else if (object.matchedTextStyle) {
-      html += `<p class="helper">Using a copied PDF text style. The exact embedded font is reused while it is available in the opened PDF; otherwise the named fallback family is used.</p>`;
-    }
-  }
-  if (object.type === "whiteout") {
-    html += `<div class="field"><label>Cover color</label><input data-prop="color" type="color" value="${object.color}"></div>`;
-  }
-
-  html += `<div class="property-actions">
-    <button class="btn" data-action="cancel-properties">Cancel</button>
-    <button class="btn primary" data-action="apply-properties">Apply</button>
-  </div>`;
-
-  if (object.type === "pdfImage") html += `<button class="btn" data-action="replace-image" style="width:100%">Replace image</button>`;
-  if (object.type === "pdfGraphic") html += `<p class="helper">This is a painted vector region. You can move, resize, or remove it; its internal PDF path is not semantic.</p>`;
-
-  const detectedRow = getDetectedRow(object);
-  const detectedTable = getDetectedTableGeometry(object, detectedRow);
-  if (detectedTable) {
-    html += `<button class="btn danger" data-action="remove-detected-row" style="width:100%;margin-top:10px">Remove detected table row</button>
-      <p class="helper">Removes the complete row band, including its upper separator, and shifts every detected row and total below it upward.</p>`;
-  }
-
-  if (object.type === "table") {
-    html += `<div class="table-actions">
-      <button class="btn" data-action="add-row">+ Row</button>
-      <button class="btn" data-action="add-col">+ Column</button>
-      <button class="btn" data-action="remove-row">− Row</button>
-      <button class="btn" data-action="remove-col">− Column</button>
-    </div><p class="helper">Double-click a cell to edit it.</p>`;
-  }
-
-  html += `<button class="btn danger" data-action="delete" style="width:100%;margin-top:16px">${isImportedObject(object) ? "Remove from PDF" : "Delete object"}</button>`;
-  panel.innerHTML = html;
-  panel.querySelectorAll("[data-prop]").forEach((input) => {
-    const markDirty = () => { input.dataset.dirty = "true"; };
-    input.addEventListener("input", markDirty);
-    input.addEventListener("change", markDirty);
-  });
-  panel.querySelectorAll("[data-action]").forEach((button) => {
-    button.onclick = () => propertyAction(button.dataset.action, object);
-  });
-}
-
-/**
- * Copy the panel's field values onto the object.
- * `onlyDirty` skips fields the user has not touched; `preservePastedStyle`
- * keeps untouched typography fields from overwriting a just-pasted style.
- */
-function applyPropertyControls(object, { onlyDirty = false, preservePastedStyle = false } = {}) {
-  const numeric = new Set(["x", "y", "w", "h", "fontSize", "textOpacityPercent"]);
-  const textStyleProperties = new Set(["fontSize", "color", "align", "textOpacityPercent"]);
-  $("#properties").querySelectorAll("[data-prop]").forEach((input) => {
-    const key = input.dataset.prop;
-    const dirty = input.dataset.dirty === "true";
-    if (onlyDirty && !dirty) return;
-    if (preservePastedStyle && textStyleProperties.has(key) && !dirty) return;
-    const value = numeric.has(key) ? Number(input.value) : input.value;
-    if (numeric.has(key) && !Number.isFinite(value)) return;
-    if (key === "textOpacityPercent") {
-      object.textOpacity = clamp(value / 100, 0.1, 1);
-      return;
-    }
-    object[key] = value;
-  });
-}
-
-function markImportedObjectModified(object) {
-  if (!isImportedObject(object)) return;
-  object.modified = true;
-  object.deleted = false;
-}
-
-/** Apply the panel's draft values (and a pasted text style, if any) as one undo step. */
-function applyProperties(object) {
-  const styleInput = $("#properties [data-text-style]");
-  let pastedStyle = null;
-  if (styleInput && styleInput.value.trim() !== styleInput.defaultValue.trim()) {
-    try {
-      pastedStyle = parseTextStyleDescriptor(styleInput.value);
-    } catch {
-      toast("That text style string is not valid");
-      return;
-    }
-  }
-  const before = snapshot();
-  if (pastedStyle) applyTextStyle(object, pastedStyle, state.fontFaces);
-  applyPropertyControls(object, { preservePastedStyle: Boolean(pastedStyle) });
-
-  const page = state.pages[object.page];
-  object.w = clamp(object.w, 1, page.width);
-  object.h = clamp(object.h, 1, page.height);
-  object.x = clamp(object.x, 0, page.width - object.w);
-  object.y = clamp(object.y, 0, page.height - object.h);
-  if (object.fontSize !== undefined) object.fontSize = clamp(object.fontSize, FONT_SIZE_MIN, FONT_SIZE_MAX);
-  markImportedObjectModified(object);
-  if (object.type === "pdfText") fitPdfTextBox(object);
-
-  commit(before);
-  toast("Changes applied");
-}
-
-/** Run one of the panel's `data-action` buttons against the selected object. */
-export function propertyAction(action, object) {
-  if (action === "copy-text-style") {
-    const input = $("#properties [data-text-style]");
-    input.focus();
-    input.select();
-    const fallback = () => document.execCommand("copy");
-    if (navigator.clipboard?.writeText) {
-      navigator.clipboard.writeText(input.value).catch(fallback);
-    } else {
-      fallback();
-    }
-    toast("Text style copied");
-    return;
-  }
-  if (action === "apply-text-style") {
-    const before = snapshot();
-    try {
-      applyTextStyle(object, parseTextStyleDescriptor($("#properties [data-text-style]").value), state.fontFaces);
-    } catch {
-      toast("That text style string is not valid");
-      return;
-    }
-    applyPropertyControls(object, { onlyDirty: true });
-    markImportedObjectModified(object);
-    if (object.type === "pdfText") fitPdfTextBox(object);
-    commit(before);
-    toast("Text style applied");
-    return;
-  }
-  if (action === "apply-properties") {
-    applyProperties(object);
-    return;
-  }
-  if (action === "cancel-properties") {
-    renderProperties();
-    toast("Draft changes discarded");
-    return;
-  }
-  if (action === "replace-image") {
-    state.replaceTarget = object.id;
-    $("#imageInput").click();
-    return;
-  }
-
-  const before = snapshot();
-  if (action === "delete") {
-    if (isImportedObject(object)) {
-      object.deleted = true;
-      object.modified = true;
-      toast("Element removed - Undo restores it");
-    } else {
-      state.objects = state.objects.filter((candidate) => candidate.id !== object.id);
-      toast("Object deleted");
-    }
-    state.selected = null;
-  } else if (action === "remove-detected-row") {
-    if (!collapseDetectedRow(object)) {
-      toast("A complete table row and its boundaries were not detected");
-      return;
-    }
-    toast("Row removed and rows below shifted upward");
-  } else if (action === "add-row") {
-    const rowHeight = object.h / object.cells.length;
-    object.cells.push(Array(object.cells[0].length).fill(""));
-    object.h += rowHeight;
-  } else if (action === "remove-row" && object.cells.length > 1) {
-    const rowHeight = object.h / object.cells.length;
-    object.cells.pop();
-    object.h -= rowHeight;
-  } else if (action === "add-col") {
-    object.cells.forEach((row) => row.push(""));
-  } else if (action === "remove-col" && object.cells[0].length > 1) {
-    object.cells.forEach((row) => row.pop());
-  }
-
-  commit(before);
+  rendered = { signature, bindings: [] };
+  panel.className = object ? "panel" : "panel-empty";
+  panel.replaceChildren(...(object ? buildObjectPanel(object, hasDetectedRow) : buildEmptyPanel()));
 }

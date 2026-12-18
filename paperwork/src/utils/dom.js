@@ -3,8 +3,24 @@
 export const $ = (selector, root = document) => root.querySelector(selector);
 export const $$ = (selector, root = document) => [...root.querySelectorAll(selector)];
 
-export function escapeHtml(value) {
-  return String(value).replace(/[&<>]/g, (character) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;" })[character]);
+/** Properties assigned directly on the element; everything else becomes an attribute. */
+const ELEMENT_PROPERTIES = new Set(["className", "textContent", "value", "disabled", "hidden", "selected", "spellcheck"]);
+
+/**
+ * Create an element. `props` are attributes (or one of a few DOM properties),
+ * `dataset` entries become data-* attributes, and children may be nodes or
+ * strings (strings are inserted as text, never parsed as HTML).
+ */
+export function el(tag, props = {}, ...children) {
+  const node = document.createElement(tag);
+  for (const [key, value] of Object.entries(props)) {
+    if (value === undefined || value === null || value === false) continue;
+    if (key === "dataset") Object.assign(node.dataset, value);
+    else if (ELEMENT_PROPERTIES.has(key)) node[key] = value;
+    else node.setAttribute(key, value === true ? "" : value);
+  }
+  node.append(...children.flat().filter((child) => child !== null && child !== undefined && child !== false));
+  return node;
 }
 
 /** Trigger a browser download for a Blob. */
@@ -17,10 +33,21 @@ export function downloadBlob(blob, name) {
 }
 
 export function readFileAsDataUrl(file) {
-  return new Promise((resolve) => {
+  return new Promise((resolve, reject) => {
     const reader = new FileReader();
     reader.onload = () => resolve(reader.result);
+    reader.onerror = () => reject(reader.error);
     reader.readAsDataURL(file);
+  });
+}
+
+/** Decode an image URL. Rejects when the browser cannot decode it. */
+export function loadImage(source) {
+  return new Promise((resolve, reject) => {
+    const image = new Image();
+    image.onload = () => resolve(image);
+    image.onerror = () => reject(new Error("The image could not be decoded"));
+    image.src = source;
   });
 }
 

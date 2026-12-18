@@ -1,11 +1,53 @@
 /** Text layout helpers that do not depend on any rendering backend. */
 
+/**
+ * Layout of text boxes added in the editor (as opposed to text matched to the
+ * PDF's own typography), in editor pixels / multiples of the font size. The
+ * editor stylesheet, the fit-to-content logic, and the exporter must agree on
+ * these or the exported text will not sit where it was shown.
+ */
+export const PLAIN_TEXT_LAYOUT = Object.freeze({
+  paddingX: 4,
+  paddingY: 2,
+  /** Line pitch as a multiple of the font size. */
+  lineHeight: 1.2,
+  /** Distance from the top of a line to its baseline, as a multiple of the font size. */
+  baseline: 0.85,
+});
+
 export function isMultilineTextObject(object) {
   return Boolean(
     object?.multiline
     || object?.paragraphLines?.length > 1
     || /[\r\n]/.test(String(object?.text || "")),
   );
+}
+
+/** How far a source line may exceed the box before the paragraph is re-wrapped. */
+const SOURCE_LINE_FIT_TOLERANCE = 1.02;
+
+/**
+ * The line breaks a paragraph had in the source PDF, or null once they no
+ * longer apply: the text was edited, or the box was resized.
+ */
+function sourceLineBreaks(object, text) {
+  const lines = object?.paragraphLines;
+  if (!(lines?.length > 1)) return null;
+  const texts = lines.map((line) => String(line?.text || "").trim()).filter(Boolean);
+  if (texts.join(" ").replace(/[\t ]+/g, " ") !== text) return null;
+  if (Number.isFinite(object.sourceW) && Math.abs(object.w - object.sourceW) > 1) return null;
+  return texts;
+}
+
+/**
+ * Break a wrapping text object's text into lines. A paragraph detected in the
+ * PDF keeps its original breaks while they still fit, so untouched paragraphs
+ * are not reflowed by small differences in font measurement.
+ */
+export function layoutWrappedText(object, text, maximumWidth, measureText) {
+  const source = sourceLineBreaks(object, text);
+  if (source?.every((line) => measureText(line) <= maximumWidth * SOURCE_LINE_FIT_TOLERANCE)) return source;
+  return wrapTextLines(text, maximumWidth, measureText);
 }
 
 /**

@@ -15,13 +15,17 @@ export const EDIT_MAP_SCHEMA = "paperwork-edit-map";
 export const EDIT_MAP_VERSION = 3;
 
 export const PROJECT_FORMAT = "paperwork-project";
-export const PROJECT_VERSION = 7;
+/** Version 8 stores the PDF as base64 (`pdfBase64`) instead of a number array (`pdf`). */
+export const PROJECT_VERSION = 8;
 
 /** Prefix of the copy/paste text-style string shown in the properties panel. */
 export const TEXT_STYLE_PREFIX = "PWSTYLE1:";
 
-export const FONT_SIZE_MIN = 6;
-export const FONT_SIZE_MAX = 96;
+/** Font size limits, in points as shown to the user and in editor pixels as stored. */
+export const FONT_SIZE_MIN_PT = 4;
+export const FONT_SIZE_MAX_PT = 400;
+export const FONT_SIZE_MIN = FONT_SIZE_MIN_PT * RENDER_SCALE;
+export const FONT_SIZE_MAX = FONT_SIZE_MAX_PT * RENDER_SCALE;
 
 /** Colour of text added in the editor. */
 export const NEW_TEXT_COLOR = "#172033";

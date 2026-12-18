@@ -3,7 +3,7 @@
  * rendered its text (embedded font, horizontal scaling).
  */
 
-import { isMultilineTextObject, wrapTextLines } from "../lib/text-layout.js";
+import { isMultilineTextObject, layoutWrappedText } from "../lib/text-layout.js";
 import { usesMatchedStyle } from "./object-types.js";
 
 let measuringContext;
@@ -49,5 +49,12 @@ export function canvasTextLines(context, object, maxWidth) {
   if (usesMatchedStyle(object) && !isMultilineTextObject(object)) {
     return String(object.text).split("\n");
   }
-  return wrapTextLines(object.text, maxWidth, (value) => context.measureText(value).width);
+  return layoutWrappedText(object, String(object.text), maxWidth, (value) => context.measureText(value).width);
+}
+
+/** The lines an object's text occupies when laid out in a box `maxWidth` wide. */
+export function layoutTextLines(object, maxWidth) {
+  const context = getMeasuringContext();
+  context.font = canvasFont(object, object.fontSize);
+  return canvasTextLines(context, object, maxWidth);
 }

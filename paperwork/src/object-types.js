@@ -19,10 +19,18 @@ export function usesMatchedStyle(object) {
   return object.type === "pdfText" || Boolean(object.matchedTextStyle);
 }
 
+/** Rotations smaller than this (degrees) are treated as upright text. */
+const ROTATION_EPSILON = 0.5;
+
+/** Text set at an angle; its box is positioned by the start of its baseline, not its corners. */
+export function isRotatedText(object) {
+  return Math.abs(Number(object.textRotation) || 0) > ROTATION_EPSILON;
+}
+
 export function describeObject(object) {
   switch (object.type) {
     case "pdfText":
-      return "Existing PDF text";
+      return object.invisible ? "Invisible PDF text layer" : "Existing PDF text";
     case "pdfImage":
       return "Embedded PDF image";
     case "pdfGraphic":

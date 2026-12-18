@@ -4,37 +4,62 @@ import { clamp } from "../../lib/geometry.js";
 import { groupTextObjectsIntoParagraphs } from "../../lib/paragraphs.js";
 import { canvasFont, drawScaledText, measurePdfText } from "../canvas-text.js";
 import { FALLBACK_TEXT_COLOR, NEW_TEXT_COLOR } from "../constants.js";
+import { isRotatedText } from "../object-types.js";
 import { colorDistance, operatorCmyk, operatorGray, operatorRgb, rgbHex } from "../utils/color.js";
 import { uid } from "../utils/id.js";
 import { getFontMetadata } from "./fonts.js";
 import { pdfjsLib } from "./pdfjs.js";
 
+/** PDF text rendering modes that paint nothing (3: invisible, 7: clip only). */
+const INVISIBLE_RENDERING_MODES = new Set([3, 7]);
+
 /**
- * Find the fill colour each text item was painted with by replaying the
- * page's operator list and matching its glyph stream against the item
- * strings. Returns one `{ color }` (or null when unmatched) per item.
+ * Replay a page's operator list and return every painted glyph with the fill
+ * colour and visibility in effect when it was shown. Colour and rendering
+ * mode are part of the graphics state, so they are saved and restored with it.
  */
-async function getTextPaintStyles(page, items) {
-  const operatorList = await page.getOperatorList();
-  const operations = pdfjsLib.OPS;
+function collectPaintedCharacters(operatorList) {
+  const OPS = pdfjsLib.OPS;
+  const pushOperations = new Set([OPS.save, OPS.paintFormXObjectBegin, OPS.beginGroup]);
+  const popOperations = new Set([OPS.restore, OPS.paintFormXObjectEnd, OPS.endGroup]);
   const characters = [];
-  let fillColor = "#000000";
+  const stack = [];
+  let graphics = { fillColor: "#000000", invisible: false };
 
   for (let index = 0; index < operatorList.fnArray.length; index += 1) {
     const operation = operatorList.fnArray[index];
     const args = operatorList.argsArray[index];
-    if (operation === operations.setFillRGBColor) fillColor = operatorRgb(args) || fillColor;
-    if (operation === operations.setFillGray) fillColor = operatorGray(args) || fillColor;
-    if (operation === operations.setFillCMYKColor) fillColor = operatorCmyk(args) || fillColor;
-    if (operation !== operations.showText) continue;
-    const text = (args?.[0] || []).map((glyph) => (
-      typeof glyph === "number" ? "" : glyph?.unicode || ""
-    )).join("");
-    for (let characterIndex = 0; characterIndex < text.length; characterIndex += 1) {
-      characters.push({ character: text[characterIndex], color: fillColor });
+    if (pushOperations.has(operation)) {
+      stack.push({ ...graphics });
+    } else if (popOperations.has(operation)) {
+      graphics = stack.pop() ?? graphics;
+    } else if (operation === OPS.setFillRGBColor) {
+      graphics.fillColor = operatorRgb(args) || graphics.fillColor;
+    } else if (operation === OPS.setFillGray) {
+      graphics.fillColor = operatorGray(args) || graphics.fillColor;
+    } else if (operation === OPS.setFillCMYKColor) {
+      graphics.fillColor = operatorCmyk(args) || graphics.fillColor;
+    } else if (operation === OPS.setTextRenderingMode) {
+      graphics.invisible = INVISIBLE_RENDERING_MODES.has(args?.[0]);
+    } else if (operation === OPS.showText) {
+      for (const glyph of args?.[0] || []) {
+        if (typeof glyph === "number") continue;
+        for (const character of glyph?.unicode || "") {
+          characters.push({ character, color: graphics.fillColor, invisible: graphics.invisible });
+        }
+      }
     }
   }
+  return characters;
+}
 
+/**
+ * Find how each text item was painted by matching the item strings against
+ * the page's glyph stream. Returns one `{ color, invisible }` per item, or
+ * null where the item could not be located.
+ */
+async function getTextPaintStyles(page, items) {
+  const characters = collectPaintedCharacters(await page.getOperatorList());
   const stream = characters.map(({ character }) => character).join("");
   const styles = Array(items.length).fill(null);
   let cursor = 0;
@@ -42,12 +67,12 @@ async function getTextPaintStyles(page, items) {
     if (!item.str?.trim()) return;
     const start = stream.indexOf(item.str, cursor);
     if (start < 0) return;
+    const painted = characters.slice(start, start + item.str.length);
     const counts = new Map();
-    characters.slice(start, start + item.str.length).forEach(({ color }) => {
-      counts.set(color, (counts.get(color) || 0) + 1);
-    });
+    for (const { color } of painted) counts.set(color, (counts.get(color) || 0) + 1);
     styles[itemIndex] = {
       color: [...counts.entries()].sort((first, second) => second[1] - first[1])[0]?.[0] || null,
+      invisible: painted.every((character) => character.invisible),
     };
     cursor = start + item.str.length;
   });
@@ -188,7 +213,11 @@ export async function extractPageText(page, viewport, pageIndex, canvas, fontFac
       sourceW: width,
       sourceH: height,
     };
-    object.textOpacity = calibrateTextOpacity(canvas, object);
+    // Text painted invisibly (typically an OCR layer over a scan) stays invisible unless edited.
+    if (paintStyles[itemIndex]?.invisible) object.invisible = true;
+    // The calibration compares upright boxes, so it cannot judge rotated text.
+    const calibratable = !object.invisible && !isRotatedText(object);
+    object.textOpacity = calibratable ? calibrateTextOpacity(canvas, object) : 1;
     extracted.push(object);
   }
   return groupTextObjectsIntoParagraphs(extracted);

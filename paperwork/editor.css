@@ -157,14 +157,16 @@ button { cursor: pointer; }
 }
 
 .stage { position: relative; padding: 42px; overflow: auto; }
-.pages { display: grid; justify-items: center; gap: 32px; }
+/* min-width keeps zoomed pages scrollable instead of overflowing off the left edge. */
+.pages { display: grid; justify-items: center; gap: 32px; min-width: max-content; }
 
-.page-wrap {
-  position: relative;
-  background: #fff;
-  box-shadow: var(--shadow);
-  transform-origin: top center;
-}
+/* The wrap reserves the zoomed size; its content keeps the unzoomed size and is scaled. */
+.page-wrap { position: relative; background: #fff; box-shadow: var(--shadow); }
+.page-content { position: absolute; top: 0; left: 0; transform-origin: 0 0; }
+
+/* While a placement tool is active, clicks go to the page even over existing objects. */
+.pages.placing .overlay-layer { cursor: crosshair; }
+.pages.placing .object { pointer-events: none; }
 
 .pdf-canvas { display: block; }
 .overlay-layer { position: absolute; inset: 0; overflow: hidden; }
@@ -196,8 +198,9 @@ button { cursor: pointer; }
 }
 
 .object.selected { border: 1px solid var(--blue); box-shadow: 0 0 0 1px #fff; }
+/* Padding and line height of .object.text mirror PLAIN_TEXT_LAYOUT in lib/text-layout.js. */
 .object.text,
-.object.pdfText { padding: 2px 4px; overflow: hidden; white-space: pre-wrap; cursor: move; }
+.object.pdfText { padding: 2px 4px; overflow: hidden; white-space: pre-wrap; overflow-wrap: anywhere; cursor: move; }
 .object.pdfText { padding: 0; }
 .object.pdfText:not(.modified) { min-width: 4px; min-height: 4px; color: transparent !important; }
 .object.pdfText:not(.modified):hover,
@@ -279,8 +282,10 @@ button { cursor: pointer; }
 .object.whiteout { cursor: move; background: #fff; }
 .object.table { cursor: move; background: #fff; }
 .object table { width: 100%; height: 100%; border-collapse: collapse; table-layout: fixed; }
-.object td { padding: 5px; overflow: hidden; vertical-align: middle; border: 1px solid #313849; }
-.object td[contenteditable="true"] { cursor: text; outline: 0; }
+.object td { padding: 0 4px; overflow: hidden; vertical-align: middle; border: 1px solid #313849; }
+/* The export sets the first row in bold as the table header. */
+.object tr:first-child td { font-weight: 700; }
+.object td[contenteditable] { cursor: text; user-select: text; outline: 2px solid var(--blue); outline-offset: -2px; }
 
 .handle {
   z-index: 3;
@@ -317,6 +322,11 @@ button { cursor: pointer; }
 .field { display: grid; gap: 7px; margin-bottom: 14px; }
 .field label,
 .group-label { color: var(--muted); font-size: 12px; font-weight: 650; }
+.field label { display: grid; gap: 7px; }
+.panel-title { margin-bottom: 12px; }
+.panel-empty p { margin: 14px 0 0; }
+.btn.wide { width: 100%; margin-top: 10px; }
+.btn.delete { margin-top: 16px; }
 .field input,
 .field select,
 .field textarea { width: 100%; padding: 8px; color: var(--ink); background: #fff; border: 1px solid var(--line); border-radius: 7px; }
@@ -324,14 +334,13 @@ button { cursor: pointer; }
 .property-grid { display: grid; gap: 8px; }
 .property-grid .field { min-width: 0; }
 .geometry-grid { grid-template-columns: repeat(4, minmax(0, 1fr)); }
+.geometry-grid input { padding: 8px 5px; }
 .text-control-grid { grid-template-columns: minmax(0, 1fr) 58px; }
 .text-control-grid.has-opacity { grid-template-columns: minmax(0, 1fr) 58px minmax(0, 1fr); }
 .row { display: flex; gap: 8px; }
 .row > * { flex: 1; min-width: 0; }
 .danger { color: var(--red); }
-.table-actions,
-.property-actions { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; margin-top: 4px; }
-.property-actions { margin: 2px 0 16px; }
+.table-actions { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; margin-top: 4px; }
 .text-style-actions { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; margin: -4px 0 4px; }
 .helper { margin: 8px 0 12px; color: var(--muted); font-size: 12px; }
 .secure-note { margin-top: 22px; padding: 10px; color: #4f5e84; font-size: 12px; background: #f3f6ff; border-radius: 8px; }
@@ -353,9 +362,8 @@ button { cursor: pointer; }
 }
 .status.show { opacity: 1; transform: none; }
 
-.modal-backdrop { z-index: 50; position: fixed; inset: 0; display: none; padding: 20px; background: #17203360; place-items: center; }
-.modal-backdrop.open { display: grid; }
-.modal { width: min(460px, 100%); padding: 22px; background: #fff; border-radius: 14px; box-shadow: 0 22px 65px #17203345; }
+.modal { width: min(460px, calc(100% - 40px)); padding: 22px; color: var(--ink); background: #fff; border: 0; border-radius: 14px; box-shadow: 0 22px 65px #17203345; }
+.modal::backdrop { background: #17203360; }
 .modal h2 { margin: 0 0 7px; font-size: 19px; }
 .modal p { margin: 0 0 18px; color: var(--muted); }
 .modal-actions { display: flex; justify-content: flex-end; gap: 8px; margin-top: 18px; }
