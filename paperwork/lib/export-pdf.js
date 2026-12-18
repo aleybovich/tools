@@ -138,8 +138,9 @@ function lineTargets(object, lines, { multiline, scaleX, measureEditorText }) {
     if (keepsSourceLines) {
       return sourceLines.map((line) => ({
         width: line.w,
-        // Lines of one paragraph can be spaced differently.
-        letterSpacing: Number(line.letterSpacing) || 0,
+        // Lines of one paragraph can be spaced differently. A line without a
+        // value of its own (saved by an older version) takes the paragraph's.
+        ...(Number(line.letterSpacing) ? { letterSpacing: Number(line.letterSpacing) } : {}),
         ...(Number.isFinite(line.x) && Number.isFinite(line.baseline) ? { x: line.x, baseline: line.baseline } : {}),
       }));
     }
@@ -230,12 +231,14 @@ async function drawPdfTextObject(pdfPage, object, scale, resolveFont, PDFLib, me
     const target = targets[index];
     // Letter spacing is only applied where the line is fitted to a width:
     // `textScaleX` alone already has the spacing in it, as wider letters.
-    const lineSpacing = target
+    let lineSpacing = target
       ? (target.letterSpacing !== undefined ? characterSpacingOf(target.letterSpacing, fontSize) : characterSpacing)
       : 0;
     // The spacing after the last letter is not part of a line's width.
     const spreadWidth = lineSpacing ? font.widthOfTextAtSize(line, fontSize, lineSpacing) - lineSpacing : fontWidth;
-    const naturalWidth = spreadWidth > 0 ? spreadWidth : fontWidth;
+    // Spacing so tight that nothing of the line would be left is not applied.
+    if (spreadWidth <= 0) lineSpacing = 0;
+    const naturalWidth = lineSpacing ? spreadWidth : fontWidth;
     let lineScaleX = scaleX;
     let wordSpacing = 0;
     let measured = naturalWidth * scaleX;

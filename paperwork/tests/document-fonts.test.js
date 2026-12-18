@@ -174,3 +174,22 @@ test("standard fonts lack everything outside Western text; fonts from elsewhere 
   assert.equal(fontSource(foreign, fontGlyphs), "other");
   assert.deepEqual(missingFontCharacters(foreign, fontGlyphs), []);
 });
+
+test("a font's typical scale comes from its unspaced text, or with its spacing", () => {
+  const spacedHeading = { ...bold, textScaleX: 1.12, letterSpacing: 0.07 };
+  const mixed = collectDocumentFonts([
+    pdfText("Г Л А В А", spacedHeading),
+    pdfText("Г Л А В А", spacedHeading),
+    pdfText("Plain bold", { ...bold, textScaleX: 1.01 }),
+  ]);
+  assert.equal(mixed[0].scaleX, 1.01);
+  assert.equal(mixed[0].letterSpacing, 0);
+
+  const onlySpaced = collectDocumentFonts([pdfText("Г Л А В А", spacedHeading)]);
+  assert.equal(onlySpaced[0].scaleX, 1.12);
+  assert.equal(onlySpaced[0].letterSpacing, 0.07);
+  const box = { type: "text", text: "Новая", fontSize: 12, color: "#000000", x: 0, y: 0, w: 100, h: 20 };
+  copyTextStyle(box, pdfText("Г Л А В А", spacedHeading), { fonts: onlySpaced, fontFaces: {} });
+  assert.equal(box.textScaleX, 1.12);
+  assert.equal(box.letterSpacing, 0.07);
+});

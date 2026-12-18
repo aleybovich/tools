@@ -17,15 +17,27 @@ const INVISIBLE_RENDERING_MODES = new Set([3, 7]);
 const MINIMUM_LETTER_SPACING = 0.01;
 
 /**
+ * Text in the form in which text items and painted glyphs are compared.
+ * PDF.js spells some glyphs out in its text items (a ligature as its
+ * letters) and puts spaces where the PDF only moves to the next word; both
+ * sides are therefore compared in compatibility form and without whitespace.
+ */
+const matchingForm = (text) => String(text).normalize("NFKC").replace(/\s+/gu, "");
+
+/**
  * Replay a page's operator list and return every painted glyph with the fill
  * colour and visibility in effect when it was shown. Colour, rendering mode,
  * font size, and character spacing are part of the graphics state, so they
  * are saved and restored with it.
  *
- * `gap` is the extra space between a letter and the letter before it, as a
- * fraction of the font size: the character spacing plus whatever the text
- * operator moves between the two. It is null where that is not known or not
- * letter spacing: at the start of a run and next to a space.
+ * Glyphs are listed by their text in matching form (see `matchingForm`),
+ * one entry per UTF-16 unit; whitespace glyphs leave no entry. The first
+ * entry of each glyph carries `glyphStart` and `gap`: the extra space
+ * between the glyph and the letter before it, as a fraction of the font
+ * size (the character spacing plus whatever the text operator moves between
+ * the two). `gap` is null where that is not known or not letter spacing: at
+ * the start of a run and next to a space. `spacesBefore` counts the
+ * whitespace glyphs painted between the glyph and the one before it.
  */
 function collectPaintedCharacters(operatorList) {
   const OPS = pdfjsLib.OPS;
@@ -58,6 +70,7 @@ function collectPaintedCharacters(operatorList) {
       const spacing = graphics.fontSize > 0 ? graphics.characterSpacing / graphics.fontSize : 0;
       let previousWasLetter = false;
       let moved = 0;
+      let spacesBefore = 0;
       for (const glyph of args?.[0] || []) {
         if (typeof glyph === "number") {
           // A number moves the following text back by that many thousandths of the font size.
@@ -66,12 +79,17 @@ function collectPaintedCharacters(operatorList) {
         }
         const unicode = glyph?.unicode || "";
         const isLetter = !glyph?.isSpace && Boolean(unicode.trim());
-        let gap = previousWasLetter && isLetter ? spacing + moved : null;
-        // One entry per UTF-16 unit, so that entries line up with the text items' strings.
-        for (const character of unicode.split("")) {
-          characters.push({ character, color: graphics.fillColor, invisible: graphics.invisible, gap });
-          gap = null;
-        }
+        const gap = previousWasLetter && isLetter ? spacing + moved : null;
+        const units = matchingForm(unicode).split("");
+        units.forEach((character, unit) => {
+          characters.push({
+            character,
+            color: graphics.fillColor,
+            invisible: graphics.invisible,
+            ...(unit === 0 ? { glyphStart: true, gap, spacesBefore } : { gap: null }),
+          });
+        });
+        spacesBefore = units.length ? 0 : spacesBefore + 1;
         previousWasLetter = isLetter;
         moved = 0;
       }
@@ -86,7 +104,7 @@ function collectPaintedCharacters(operatorList) {
  * few pairs, letter spacing moves nearly all of them by the same amount.
  */
 function letterSpacingOf(painted) {
-  const letters = painted.filter(({ character }) => character.trim()).length;
+  const letters = painted.filter(({ glyphStart }) => glyphStart).length;
   const gaps = painted.map(({ gap }) => gap).filter(Number.isFinite).sort((first, second) => first - second);
   if (gaps.length < 3 || gaps.length < letters / 2) return 0;
   const median = gaps[Math.floor(gaps.length / 2)];
@@ -97,25 +115,41 @@ function letterSpacingOf(painted) {
  * Find how each text item was painted by matching the item strings against
  * the page's glyph stream. Returns one `{ color, invisible, letterSpacing }`
  * per item, or null where the item could not be located.
+ *
+ * Items come in the order their text is painted. An item that cannot be
+ * found is assumed to take up about as many glyphs as it has characters, and
+ * those are skipped: otherwise the next item could be found among them and
+ * take on the colour, visibility, or spacing of different text.
  */
 async function getTextPaintStyles(page, items) {
   const characters = collectPaintedCharacters(await page.getOperatorList());
   const stream = characters.map(({ character }) => character).join("");
   const styles = Array(items.length).fill(null);
   let cursor = 0;
+  let skipped = 0;
   items.forEach((item, itemIndex) => {
-    if (!item.str?.trim()) return;
-    const start = stream.indexOf(item.str, cursor);
-    if (start < 0) return;
-    const painted = characters.slice(start, start + item.str.length);
+    const text = matchingForm(item.str || "");
+    if (!text) return;
+    const start = stream.indexOf(text, cursor + skipped);
+    if (start < 0) {
+      skipped += text.length;
+      return;
+    }
+    skipped = 0;
+    const painted = characters.slice(start, start + text.length);
+    // Spaces PDF.js put in for wide gaps between letters already stand for
+    // the letter spacing; it must not be applied on top of them.
+    const paintedSpaces = painted.slice(1).reduce((sum, character) => sum + (character.spacesBefore || 0), 0);
+    const textSpaces = (String(item.str).trim().match(/\s+/gu) || []).length;
+    const spacingIsInText = textSpaces > paintedSpaces;
     const counts = new Map();
     for (const { color } of painted) counts.set(color, (counts.get(color) || 0) + 1);
     styles[itemIndex] = {
       color: [...counts.entries()].sort((first, second) => second[1] - first[1])[0]?.[0] || null,
       invisible: painted.every((character) => character.invisible),
-      letterSpacing: letterSpacingOf(painted),
+      letterSpacing: spacingIsInText ? 0 : letterSpacingOf(painted),
     };
-    cursor = start + item.str.length;
+    cursor = start + text.length;
   });
   return styles;
 }

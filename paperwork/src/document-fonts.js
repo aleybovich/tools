@@ -46,6 +46,13 @@ function median(values) {
   return sorted.length ? sorted[Math.floor(sorted.length / 2)] : undefined;
 }
 
+/** The item whose `valueOf` is the median among those with a finite value, or undefined. */
+function medianBy(items, valueOf) {
+  const sorted = items.filter((item) => Number.isFinite(valueOf(item)))
+    .sort((first, second) => valueOf(first) - valueOf(second));
+  return sorted[Math.floor(sorted.length / 2)];
+}
+
 /** "TimesNewRomanPS Bold" -> "Times New Roman PS Bold". */
 const spacedName = (name) => name.replace(/([a-z])([A-Z])/g, "$1 $2");
 
@@ -69,7 +76,11 @@ export function collectDocumentFonts(objects) {
     const ratios = members
       .filter((object) => object.fontSize > 0 && Number.isFinite(object.baselineOffset))
       .map((object) => object.baselineOffset / object.fontSize);
-    const scales = members.map((object) => object.textScaleX).filter(Number.isFinite);
+    // Detection folds letter spacing into the horizontal scale. The typical
+    // scale is that of unspaced text; a font only ever letter-spaced keeps
+    // the spacing of its typical line together with that line's scale.
+    const unspaced = members.filter((object) => !object.letterSpacing);
+    const typical = medianBy(unspaced.length ? unspaced : members, (object) => object.textScaleX);
     return {
       id: rawName,
       label: spacedName(first.fontDisplayName || readableFontName(rawName)),
@@ -79,7 +90,8 @@ export function collectDocumentFonts(objects) {
       ascent: Number.isFinite(first.fontAscent) ? first.fontAscent : 0.9,
       descent: Number.isFinite(first.fontDescent) ? first.fontDescent : 0.2,
       baseline: median(ratios) ?? 0.9,
-      scaleX: median(scales) ?? 1,
+      scaleX: Number.isFinite(typical?.textScaleX) ? typical.textScaleX : 1,
+      letterSpacing: unspaced.length ? 0 : Number(typical?.letterSpacing) || 0,
       characters: members.reduce((sum, object) => sum + characterCount(object), 0),
     };
   }).sort((first, second) => second.characters - first.characters);
@@ -120,7 +132,8 @@ function applyDocumentFont(object, font, fontFaces) {
     baselineOffset: object.fontSize * font.baseline,
     textScaleX: font.scaleX,
   });
-  delete object.letterSpacing;
+  if (font.letterSpacing) object.letterSpacing = font.letterSpacing;
+  else delete object.letterSpacing;
   if (object.type === "text") {
     object.matchedTextStyle = true;
     if (!Number.isFinite(object.textOpacity)) object.textOpacity = 1;
