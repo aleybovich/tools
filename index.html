@@ -1,0 +1,183 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<title>Tools</title>
+<meta name="description" content="Small tools that run entirely in your browser.">
+<meta name="theme-color" content="#0f1626">
+<meta property="og:title" content="Tools">
+<meta property="og:description" content="Small tools that run entirely in your browser.">
+<meta property="og:image" content="paperwork/cover.jpg">
+<link rel="icon" type="image/svg+xml" href="icon.svg">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Barlow+Condensed:wght@500;600;700;800&family=Barlow:wght@400;500;600&family=JetBrains+Mono:wght@500&display=swap">
+<style>
+/* Layout: one dark "drafting table" ground with a faint grid; header, then a tool grid whose lone card spreads into a wide featured slot. */
+:root{
+  --ground:#0f1626;      /* ink navy */
+  --panel:#161f33;
+  --line:rgba(196,210,240,.14);
+  --ink:#eef2f9;
+  --ink-dim:#97a3bb;
+  --accent:#6f8dff;      /* Paperwork blue, lifted for a dark ground */
+  --accent-ink:#0b1430;
+  --f-display:"Barlow Condensed","Arial Narrow","Roboto Condensed",sans-serif;
+  --f-body:"Barlow","Segoe UI",system-ui,sans-serif;
+  --f-mono:"JetBrains Mono",ui-monospace,"SFMono-Regular",Menlo,monospace;
+  color-scheme:dark;
+}
+*,*::before,*::after{box-sizing:border-box}
+html{background:var(--ground)}
+body{
+  margin:0;min-height:100vh;color:var(--ink);font:400 16px/1.55 var(--f-body);
+  background:
+    linear-gradient(rgba(160,185,235,.045) 1px, transparent 1px) 0 0/32px 32px,
+    linear-gradient(90deg, rgba(160,185,235,.045) 1px, transparent 1px) 0 0/32px 32px,
+    radial-gradient(1200px 700px at 80% -10%, #1c2b4d 0%, transparent 60%),
+    var(--ground);
+  background-attachment:fixed;
+  -webkit-font-smoothing:antialiased;
+}
+.wrap{
+  max-width:1120px;margin:0 auto;
+  padding-left:max(20px,env(safe-area-inset-left,0px));padding-right:max(20px,env(safe-area-inset-right,0px));
+  padding-block:calc(28px + env(safe-area-inset-top,0px)) calc(40px + env(safe-area-inset-bottom,0px));
+  display:flex;flex-direction:column;gap:40px;
+}
+header{display:flex;flex-wrap:wrap;align-items:flex-end;justify-content:space-between;gap:16px 24px;padding-top:24px}
+.mark{display:flex;flex-direction:column;gap:6px;min-width:0}
+.eyebrow{font:500 12px/1 var(--f-mono);letter-spacing:.14em;text-transform:uppercase;color:var(--ink-dim)}
+h1{margin:0;font:800 clamp(56px,11vw,120px)/.84 var(--f-display);letter-spacing:-.01em;text-transform:uppercase;text-wrap:balance}
+h1 span{color:var(--accent)}
+.tag{margin:6px 0 0;color:var(--ink-dim);font-size:17px;max-width:44ch}
+.count{font:500 13px/1 var(--f-mono);color:var(--ink-dim);border:1px solid var(--line);border-radius:999px;padding:8px 12px;white-space:nowrap;font-variant-numeric:tabular-nums}
+
+.grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(300px,1fr));gap:20px}
+.card{
+  position:relative;display:flex;flex-direction:column;min-width:0;
+  background:var(--panel);border:1px solid var(--line);border-radius:14px;overflow:hidden;
+  transition:transform .25s ease,border-color .25s ease,box-shadow .25s ease;
+}
+.card:hover{transform:translateY(-3px);border-color:rgba(111,141,255,.5);box-shadow:0 18px 40px -18px rgba(0,0,0,.7)}
+.card:only-child{grid-column:1/-1;display:grid;grid-template-columns:minmax(0,1.45fr) minmax(0,1fr)}
+.cover{position:relative;display:block;aspect-ratio:16/9;overflow:hidden;background:#24324f;max-width:100%}
+.card:only-child .cover{aspect-ratio:auto;min-height:100%}
+.cover img{display:block;width:100%;height:100%;object-fit:cover;object-position:left top;transition:transform .6s ease}
+.card:hover .cover img{transform:scale(1.035)}
+.cover::after{content:"";position:absolute;inset:0;background:linear-gradient(to top,rgba(15,22,38,.45),transparent 40%);pointer-events:none}
+.badge{position:absolute;left:14px;bottom:14px;z-index:1;font:600 12px/1 var(--f-display);letter-spacing:.16em;text-transform:uppercase;background:var(--accent);color:var(--accent-ink);padding:6px 9px;border-radius:5px}
+.body{display:flex;flex-direction:column;gap:14px;padding:24px 24px 26px;min-width:0}
+.card:only-child .body{padding:32px 32px 34px;justify-content:center}
+.kind{font:500 12px/1 var(--f-mono);letter-spacing:.12em;text-transform:uppercase;color:var(--accent)}
+h2{margin:0;font:700 clamp(34px,4.4vw,48px)/.95 var(--f-display);text-transform:uppercase;letter-spacing:.005em;text-wrap:balance}
+h2 a{color:inherit;text-decoration:none}
+h2 a:focus-visible{outline:2px solid var(--accent);outline-offset:4px;border-radius:2px}
+.desc{margin:0;color:#c5cfe0;max-width:46ch}
+.chips{display:flex;flex-wrap:wrap;gap:6px;margin:2px 0 0;padding:0;list-style:none}
+.chips li{font:500 13px/1 var(--f-body);color:var(--ink-dim);border:1px solid var(--line);border-radius:6px;padding:6px 9px}
+.specs{display:grid;grid-template-columns:auto 1fr;gap:6px 14px;margin:4px 0 0;font-size:14px}
+.specs dt{font:500 11px/1.9 var(--f-mono);letter-spacing:.12em;text-transform:uppercase;color:var(--ink-dim)}
+.specs dd{margin:0;color:#c5cfe0;min-width:0}
+.actions{display:flex;flex-wrap:wrap;align-items:center;gap:10px 16px;margin-top:6px}
+.open{
+  display:inline-flex;align-items:center;gap:10px;text-decoration:none;
+  background:var(--accent);color:var(--accent-ink);border-radius:9px;padding:14px 22px 13px;
+  font:700 20px/1 var(--f-display);letter-spacing:.12em;text-transform:uppercase;
+  transition:filter .2s ease,transform .2s ease;
+}
+.open:hover{filter:brightness(1.08)}
+.open:active{transform:translateY(1px)}
+.open:focus-visible{outline:2px solid var(--ink);outline-offset:3px}
+.open svg{width:14px;height:14px;fill:none;stroke:currentColor;stroke-width:2.2;stroke-linecap:round;stroke-linejoin:round}
+
+.soon{
+  border:1px dashed var(--line);border-radius:14px;padding:22px 24px;display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:8px 20px;color:var(--ink-dim)
+}
+.soon b{font:600 18px/1.1 var(--f-display);letter-spacing:.08em;text-transform:uppercase;color:var(--ink)}
+footer{font:500 12px/1.6 var(--f-mono);color:var(--ink-dim);letter-spacing:.04em}
+
+@media (max-width:760px){
+  .card:only-child{display:flex}
+  .card:only-child .cover{aspect-ratio:16/9;min-height:0}
+  .card:only-child .body{padding:22px 20px 24px}
+  .wrap{gap:28px}
+}
+@media (prefers-reduced-motion:reduce){*{transition:none!important}.card:hover{transform:none}.card:hover .cover img{transform:none}}
+</style>
+</head>
+<body>
+<div class="wrap">
+  <header>
+    <div class="mark">
+      <span class="eyebrow">aleybovich · workshop</span>
+      <h1>Tools<span>.</span></h1>
+      <p class="tag">Small utilities that run entirely in your browser. Files you open stay on your device: nothing is uploaded.</p>
+    </div>
+    <span class="count" id="count">1 tool</span>
+  </header>
+
+  <main>
+    <section class="grid" id="grid" aria-label="Tools">
+      <!-- rendered from TOOLS below; this static copy shows if scripts are off -->
+      <article class="card">
+        <a class="cover" href="paperwork/" tabindex="-1" aria-hidden="true"><img src="paperwork/cover.jpg" alt="" width="1280" height="720"></a>
+        <div class="body"><h2><a href="paperwork/">Paperwork</a></h2><div class="actions"><a class="open" href="paperwork/">Open</a></div></div>
+      </article>
+    </section>
+  </main>
+
+  <div class="soon"><b>More tools coming</b><span>New ones will show up here.</span></div>
+
+  <footer>Every tool here is a static page: no accounts, no servers, no uploads.</footer>
+</div>
+
+<script>
+/* To add a tool: put it in its own folder and add one entry here. */
+const TOOLS = [
+  {
+    path: 'paperwork/',
+    title: 'Paperwork',
+    kind: 'PDF editor',
+    badge: 'New',
+    cover: 'paperwork/cover.jpg',
+    coverSmall: 'paperwork/cover-640.jpg',
+    desc: 'Open a PDF and edit it in place: change or delete its text in the document\'s own fonts, move things around, cover areas, and add text, images and tables. Export gives a clean PDF whose text is real and selectable.',
+    chips: ['Runs in your browser', 'Nothing uploaded', 'Keeps the PDF\'s fonts', 'Undo & redo'],
+    specs: [['Edits', 'Text, images, shapes and tables'], ['Saves', 'A new PDF, or a project to keep working on']]
+  }
+];
+
+(function render(){
+  const grid = document.getElementById('grid');
+  const el = (tag, cls, text) => { const n = document.createElement(tag); if (cls) n.className = cls; if (text != null) n.textContent = text; return n; };
+  grid.textContent = '';
+  for (const t of TOOLS) {
+    const card = el('article', 'card');
+    const cover = el('a', 'cover'); cover.href = t.path; cover.tabIndex = -1; cover.setAttribute('aria-hidden', 'true');
+    const img = new Image(); img.src = t.cover; img.alt = ''; img.width = 1280; img.height = 720; img.decoding = 'async';
+    if (t.coverSmall) { img.srcset = t.coverSmall + ' 640w, ' + t.cover + ' 1280w'; img.sizes = '(max-width: 760px) 100vw, 640px'; }
+    cover.append(img);
+    if (t.badge) cover.append(el('span', 'badge', t.badge));
+    const body = el('div', 'body');
+    body.append(el('span', 'kind', t.kind));
+    const h = el('h2'); const ha = el('a', null, t.title); ha.href = t.path; h.append(ha); body.append(h);
+    body.append(el('p', 'desc', t.desc));
+    if (t.chips) { const ul = el('ul', 'chips'); t.chips.forEach(c => ul.append(el('li', null, c))); body.append(ul); }
+    if (t.specs) { const dl = el('dl', 'specs'); t.specs.forEach(([k, v]) => dl.append(el('dt', null, k), el('dd', null, v))); body.append(dl); }
+    const act = el('div', 'actions');
+    const open = el('a', 'open'); open.href = t.path;
+    open.innerHTML = '<svg viewBox="0 0 14 14" aria-hidden="true"><path d="M2 7h10M8 3l4 4-4 4"/></svg>';
+    open.prepend(document.createTextNode('Open'));
+    open.setAttribute('aria-label', 'Open ' + t.title);
+    act.append(open);
+    body.append(act);
+    card.append(cover, body);
+    grid.append(card);
+  }
+  document.getElementById('count').textContent = TOOLS.length + (TOOLS.length === 1 ? ' tool' : ' tools');
+})();
+</script>
+</body>
+</html>
