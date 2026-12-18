@@ -2,8 +2,8 @@ const { chromium } = require('playwright');
 const fs = require('fs');
 const path = require('path');
 
-const ROOT = '/Users/leyboan1/dev/playground/vecto-sculpt';
-const HTML = 'file://' + path.join(ROOT, 'vectosculpt_studio_pro.html');
+const ROOT = path.resolve(__dirname, '..');
+const HTML = 'file://' + path.join(ROOT, 'index.html');
 const SVG = fs.readFileSync(path.join(ROOT, 'testdata/street_market.svg'), 'utf8');
 
 (async () => {

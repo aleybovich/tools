@@ -15,7 +15,7 @@ const path = require('path');
 const { expect } = require('@playwright/test');
 
 const APP_URL = pathToFileURL(
-  path.resolve(__dirname, '..', '..', 'vectosculpt_studio_pro.html')
+  path.resolve(__dirname, '..', '..', 'index.html')
 ).href;
 
 const VB = 500; // viewBox is 0 0 500 500

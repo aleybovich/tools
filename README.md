@@ -5,6 +5,8 @@ lists them all.
 
 - [Paperwork](paperwork/) - PDF editor: edit a PDF's text in its own fonts, add
   text, images and tables, export a clean PDF. Nothing is uploaded.
+- [VectoSculpt](vectosculpt/) - SVG editor: reshape paths node by node, draw
+  shapes, snap and weld, export SVG or PNG. Nothing is uploaded.
 
 To add a tool: put it in its own folder (static files, opened at
 `<folder>/index.html`), add a `cover.jpg` (1280×720) and `cover-640.jpg`, and add

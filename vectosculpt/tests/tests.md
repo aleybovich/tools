@@ -6,7 +6,7 @@ browser gestures** (mouse clicks/drags, keyboard, real UI controls) and verifies
 visibility). No internal app functions or state are called — so the tests keep catching
 regressions in actual use even as the code changes underneath.
 
-The editor is loaded directly from the local `vectosculpt_studio_pro.html` via `file://`
+The editor is loaded directly from the local `index.html` via `file://`
 — **no server is started**.
 
 ## Running

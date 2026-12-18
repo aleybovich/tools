@@ -2548,21 +2548,6 @@
         const footerEl = document.getElementById('footer-version');
         if (headerEl) headerEl.textContent = ver;
         if (footerEl) footerEl.textContent = ver;
-
-        // The deployed git SHA is injected into the Go binary at build time and
-        // exposed via /api/version. It's absent/"dev" for plain static hosting.
-        fetch('/api/version', { cache: 'no-store' })
-            .then(r => (r.ok ? r.json() : null))
-            .then(info => {
-                if (!info || !info.sha || info.sha === 'dev') return;
-                const shaEl = document.getElementById('footer-sha');
-                if (shaEl) {
-                    shaEl.textContent = 'build ' + info.sha.slice(0, 7);
-                    shaEl.title = 'Deployed commit ' + info.sha;
-                    shaEl.classList.remove('hidden');
-                }
-            })
-            .catch(() => {});
     }
 
     function openChangelog() {
