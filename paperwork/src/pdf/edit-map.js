@@ -97,8 +97,10 @@ function textObjectFromSavedEntry(saved, text, pageIndex, box) {
   };
 }
 
-const normalizeWhitespace = (text) => String(text).replace(/\s+/g, " ").trim();
-const withoutWhitespace = (text) => String(text).replace(/\s+/g, "");
+// Texts are compared composed: the export can draw text the source had
+// decomposed (a letter and its combining accents) as composed letters.
+const normalizeWhitespace = (text) => String(text).normalize("NFC").replace(/\s+/g, " ").trim();
+const withoutWhitespace = (text) => String(text).normalize("NFC").replace(/\s+/g, "");
 
 function centerIsInside(object, box) {
   const centerX = object.x + object.w / 2;
@@ -112,6 +114,46 @@ function centerIsInside(object, box) {
 /** Whether the centre of `box` lies inside `object`'s box. */
 function boxCenterIsInside(box, object) {
   return centerIsInside({ x: box.x, y: box.y, w: box.w, h: box.h }, object);
+}
+
+/**
+ * Give a detected run the spaces of its saved text, which detection lost.
+ * Its lines keep their source breaks, now with the spaces in them, and the
+ * horizontal scaling measured on the text without them is corrected where
+ * `measureText(object, text)` can tell by how much.
+ */
+function adoptSavedSpacing(object, text, measureText) {
+  const before = measureText?.(object, object.text);
+  const after = measureText?.(object, text);
+  if (before > 0 && after > 0) object.textScaleX = clamp((object.textScaleX || 1) * before / after, 0.25, 4);
+  if (Array.isArray(object.paragraphLines)) {
+    const characters = [...text.normalize("NFC")];
+    let index = 0;
+    const lines = object.paragraphLines.map((line) => {
+      let letters = withoutWhitespace(line.text).length;
+      let lineText = "";
+      while (index < characters.length && /\s/u.test(characters[index])) index += 1;
+      while (index < characters.length && letters > 0) {
+        if (!/\s/u.test(characters[index])) letters -= 1;
+        lineText += characters[index];
+        index += 1;
+      }
+      const kept = { ...line, text: lineText };
+      delete kept.spaceGaps;
+      return letters === 0 ? kept : null;
+    });
+    if (lines.every(Boolean) && !characters.slice(index).join("").trim()) object.paragraphLines = lines;
+    else delete object.paragraphLines;
+  }
+  object.text = Array.isArray(object.paragraphLines) ? text.normalize("NFC") : text;
+  delete object.spaceGaps;
+}
+
+/** A saved entry restored in the font detection found for `detected`, so it still renders in the PDF's own font. */
+function restoredInFontOf(entry, pageIndex, detected) {
+  const object = textObjectFromSavedEntry(entry.saved, entry.text, pageIndex, entry.box);
+  const { fontRawName, fontDisplayName, fontFamily, fontCssFamily, usesEmbeddedFont } = detected;
+  return Object.assign(object, { fontRawName, fontDisplayName, fontFamily, fontCssFamily, usesEmbeddedFont });
 }
 
 /** Validate one edit-map entry for a page, or return null when it is unusable. */
@@ -152,7 +194,7 @@ function applySavedStyle(detected, { saved, box }) {
  * runs are replaced by one restored paragraph. Entries detection could not
  * find at all are restored as new objects.
  */
-export function restoreEditMapObjects(editMap, pageObjects, pageIndex, pageSize) {
+export function restoreEditMapObjects(editMap, pageObjects, pageIndex, pageSize, { measureText } = {}) {
   if (!editMap) return pageObjects;
   const entries = editMap.objects
     .map((saved) => readSavedEntry(saved, editMap, pageIndex, pageSize))
@@ -171,36 +213,48 @@ export function restoreEditMapObjects(editMap, pageObjects, pageIndex, pageSize)
       ?? candidates.find((object) => withoutWhitespace(object.text) === withoutWhitespace(entry.text));
     if (!match) return true;
     claimed.add(match);
-    if (normalizeWhitespace(match.text) !== entry.normalizedText) {
-      match.text = entry.text;
-      delete match.spaceGaps;
-      delete match.paragraphLines;
-    }
+    if (normalizeWhitespace(match.text) !== entry.normalizedText) adoptSavedSpacing(match, entry.text, measureText);
     applySavedStyle(match, entry);
     return false;
   });
 
+  // Detection may read text drawn as several pieces as one run (pieces of
+  // one line in one font, in a file that does not keep them apart). A piece
+  // such a run contains is there already and must not be restored a second
+  // time; but where the run is made of saved pieces and nothing else, the
+  // pieces come back instead, each with its own colour and style.
+  const piecesOf = new Map();
   for (const entry of unmatched) {
-    // Detection may read text drawn as several pieces as one run (pieces of
-    // one line in one font, once nothing parts them any more). A piece such a
-    // run contains is there already and must not be restored a second time.
     const container = detectedText.find((object) => (
-      normalizeWhitespace(object.text).length > entry.normalizedText.length
+      !claimed.has(object)
+      && normalizeWhitespace(object.text).length > entry.normalizedText.length
       && normalizeWhitespace(object.text).includes(entry.normalizedText)
       && boxCenterIsInside(entry.box, object)
     ));
-    if (container) continue;
+    if (!container) continue;
+    if (!piecesOf.has(container)) piecesOf.set(container, []);
+    piecesOf.get(container).push(entry);
+  }
+  const contained = new Set();
+  for (const [container, pieces] of piecesOf) {
+    pieces.forEach((entry) => contained.add(entry));
+    const inOrder = [...pieces].sort((first, second) => first.box.x - second.box.x);
+    if (withoutWhitespace(inOrder.map((entry) => entry.text).join("")) !== withoutWhitespace(container.text)) continue;
+    claimed.add(container);
+    replaced.add(container);
+    for (const entry of inOrder) restored.push(restoredInFontOf(entry, pageIndex, container));
+  }
+
+  for (const entry of unmatched) {
+    if (contained.has(entry)) continue;
     const lines = detectedText.filter((object) => (
       !claimed.has(object)
       && centerIsInside(object, entry.box)
       && entry.normalizedText.includes(normalizeWhitespace(object.text))
     ));
-    const object = textObjectFromSavedEntry(entry.saved, entry.text, pageIndex, entry.box);
-    if (lines.length) {
-      // Keep the detected font face so the paragraph still renders in the PDF's own font.
-      const { fontRawName, fontDisplayName, fontFamily, fontCssFamily, usesEmbeddedFont } = lines[0];
-      Object.assign(object, { fontRawName, fontDisplayName, fontFamily, fontCssFamily, usesEmbeddedFont });
-    }
+    const object = lines.length
+      ? restoredInFontOf(entry, pageIndex, lines[0])
+      : textObjectFromSavedEntry(entry.saved, entry.text, pageIndex, entry.box);
     for (const line of lines) {
       claimed.add(line);
       replaced.add(line);

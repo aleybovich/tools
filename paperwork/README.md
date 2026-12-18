@@ -191,10 +191,11 @@ each of the eight files.
 - **Accents a PDF draws on top of their letter are kept, not understood.**
   Some producers (LibreOffice falling back to another font for Vietnamese,
   say) paint a letter as a base glyph with an accent moved back over it, or
-  give accents text that is not an accent at all. Untouched text is redrawn
-  the same way, but copying such text out of the exported PDF gives what the
-  source gave, and exporting an export of such a file again can shift words
-  of those lines by a few points.
+  give accents text that is not an accent at all (a comma, say). Untouched
+  text is redrawn the same way: detection puts an invisible mark (U+034F)
+  before each such accent, so it is not taken for a real comma. Copying such
+  text out of the exported PDF gives what the source gave, and exporting an
+  export of such a file again can shift words of those lines by a point or two.
 - **Removing a table row relies on the table's rules.** Where they are not
   recognised (tables printed from a browser, tables without rules) the row
   is guessed from the spacing of the text and can come out too tall or too

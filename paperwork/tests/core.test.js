@@ -198,8 +198,14 @@ test("a saved piece that detection reads as part of a longer run is not restored
     ],
   };
   const restored = restoreEditMapObjects(editMap, [detected], 0, { width: 600, height: 800 });
-  // The run holds both pieces; only the text detection did not find comes back.
-  assert.deepEqual(restored.map((object) => object.text), ["Tran Thi Hong, born 1990", "Elsewhere"]);
+  // The run is made of the two pieces: they come back in its place, each once.
+  assert.deepEqual(restored.map((object) => object.text), ["Tran Thi Ho", "ng, born 1990", "Elsewhere"]);
+  assert.ok(restored.slice(0, 2).every((object) => object.fontFamily === detected.fontFamily));
+
+  // A run that holds more than its saved pieces stays, and the pieces are not restored again.
+  const longer = textRun("Tran Thi Hong, born 1990 in Hanoi", 100, { x: 50, w: 330 });
+  const kept = restoreEditMapObjects(editMap, [longer], 0, { width: 600, height: 800 });
+  assert.deepEqual(kept.map((object) => object.text), ["Tran Thi Hong, born 1990 in Hanoi", "Elsewhere"]);
 });
 
 test("a run detection read without its spaces takes the saved text", () => {
@@ -212,4 +218,27 @@ test("a run detection read without its spaces takes the saved text", () => {
   assert.equal(restored.length, 1);
   assert.equal(restored[0].text, "Новый район, площадь");
   assert.equal(restored[0].spaceGaps, undefined);
+});
+
+test("a paragraph that takes its spaces from the saved text keeps its lines", () => {
+  const detected = textRun("Новыйрайон,площадь иёлка", 100, {
+    x: 50,
+    w: 120,
+    textScaleX: 1,
+    paragraphLines: [
+      { text: "Новыйрайон,", x: 50, y: 100, w: 120, h: 14 },
+      { text: "площадьиёлка", x: 50, y: 114, w: 110, h: 14, spaceGaps: [0.4] },
+    ],
+  });
+  const editMap = {
+    version: 3,
+    objects: [{ type: "text", page: 0, x: 50, y: 100, w: 120, h: 28, text: "Новый район, площадь и ёлка", fontSize: 12, multiline: true }],
+  };
+  const measureText = (object, text) => text.length * 10;
+  const [restored] = restoreEditMapObjects(editMap, [detected], 0, { width: 600, height: 800 }, { measureText });
+  assert.equal(restored.text, "Новый район, площадь и ёлка");
+  assert.deepEqual(restored.paragraphLines.map((line) => line.text), ["Новый район,", "площадь и ёлка"]);
+  assert.equal(restored.paragraphLines[1].spaceGaps, undefined);
+  // Measured without its spaces, the text was squeezed less than it is with them.
+  assert.ok(Math.abs(restored.textScaleX - 24 / 27) < 1e-9);
 });

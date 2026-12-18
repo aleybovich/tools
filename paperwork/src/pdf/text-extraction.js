@@ -2,6 +2,7 @@
 
 import { clamp } from "../../lib/geometry.js";
 import { groupTextObjectsIntoParagraphs } from "../../lib/paragraphs.js";
+import { ACCENT_MARK, isOverlaidAccent } from "../../lib/source-fonts.js";
 import { drawScaledText, sourceCanvasFont, sourceTextWidth } from "../canvas-text.js";
 import { FALLBACK_TEXT_COLOR, NEW_TEXT_COLOR } from "../constants.js";
 import { isRotatedText } from "../object-types.js";
@@ -89,6 +90,7 @@ function collectPaintedCharacters(operatorList) {
       const spacing = graphics.fontSize > 0 ? graphics.characterSpacing / graphics.fontSize : 0;
       const wordSpacing = graphics.fontSize > 0 ? graphics.wordSpacing / graphics.fontSize : 0;
       let previousWasLetter = false;
+      let hadGlyph = false;
       let moved = 0;
       // From the last letter on: the distance covered so far (ems), whether
       // spaces were painted, and whether the PDF moved the text in between.
@@ -122,6 +124,7 @@ function collectPaintedCharacters(operatorList) {
         // for something painted elsewhere): the whole gap between the words.
         const wordGap = isLetter && run?.spaces && run.moved && run.width >= MINIMUM_REDRAWN_GAP ? run.width : null;
         const unplacedWidth = takenForDiacritic(unicode) ? (Number(glyph?.width) / 1000 || 0) * graphics.fontSize : 0;
+        const overlay = hadGlyph && isOverlaidAccent(glyph, -moved * 1000);
         units.forEach((character, unit) => {
           characters.push({
             character,
@@ -138,6 +141,7 @@ function collectPaintedCharacters(operatorList) {
                 unplacedBefore: unplaced,
                 unplacedWidth,
                 placement,
+                ...(overlay ? { overlay } : {}),
                 fontSize: graphics.fontSize,
               }
               : { gap: null }),
@@ -158,6 +162,7 @@ function collectPaintedCharacters(operatorList) {
         if (units.length) spacesBefore = 0;
         else if (!isLetter && (glyph?.isSpace || unicode)) spacesBefore += 1;
         previousWasLetter = isLetter;
+        hadGlyph = true;
         moved = 0;
       }
     }
@@ -275,6 +280,55 @@ function withSkippedSpaces(text, painted) {
   return result + pending;
 }
 
+/**
+ * Where the paint changes within an item's text (`text`, matched to the
+ * glyphs `painted`): `[{ from, to, color, invisible }]` in string offsets,
+ * spaces at the edges left out; null when the whole item is painted alike.
+ * PDF.js keeps differently painted text apart only where the PDF marks it
+ * up as content of its own, which untagged PDFs do not.
+ */
+function paintRunsOf(text, painted) {
+  const runs = [];
+  let position = 0;
+  let offset = 0;
+  for (const character of text) {
+    const length = /\s/u.test(character) ? 0 : matchingForm(character).length;
+    const glyph = length ? painted[position] : null;
+    if (glyph) {
+      const last = runs.at(-1);
+      if (last && last.color === glyph.color && last.invisible === glyph.invisible) {
+        last.to = offset + character.length;
+      } else {
+        runs.push({ from: offset, to: offset + character.length, color: glyph.color, invisible: glyph.invisible });
+      }
+    } else if (runs.length) {
+      // Characters without a glyph of their own (marks) go with the run they follow.
+      if (!/\s/u.test(character)) runs.at(-1).to = offset + character.length;
+    }
+    offset += character.length;
+    position += length;
+  }
+  return runs.length > 1 ? runs : null;
+}
+
+/**
+ * `text` with `ACCENT_MARK` before every glyph painted as an accent over the
+ * glyph before it (see `isOverlaidAccent`). The text PDF.js gives such an
+ * accent can be a comma or an apostrophe; the mark tells it from the real one,
+ * so that the PDF's own glyphs redraw each the way it was drawn.
+ */
+function withAccentMarks(text, painted) {
+  let result = "";
+  let position = 0;
+  for (const character of text) {
+    const length = /\s/u.test(character) ? 0 : matchingForm(character).length;
+    if (length && painted[position]?.overlay) result += ACCENT_MARK;
+    result += character;
+    position += length;
+  }
+  return result;
+}
+
 /** The paint of an item that is an accent alone, from the letter painted before it. */
 function accentStyle(characters, cursor) {
   const owner = characters[cursor - 1];
@@ -317,7 +371,7 @@ async function getTextPaintStyles(page, items) {
     // between most of them, those spaces already stand for the letter
     // spacing; it must not be applied on top of them. A space here and there
     // only stands for a gap between words the PDF did not paint as a space.
-    const itemText = withSkippedSpaces(String(item.str), painted);
+    const itemText = withAccentMarks(withSkippedSpaces(String(item.str), painted), painted);
     const inserted = insertedSpaces(itemText, painted);
     const letters = painted.filter(({ glyphStart }) => glyphStart).length;
     const spacingIsInText = inserted.positions.size >= Math.max(2, letters / 2);
@@ -351,6 +405,7 @@ async function getTextPaintStyles(page, items) {
       ...(inserted.gaps.some(Number.isFinite) ? { spaceGaps: inserted.gaps } : {}),
       ...(itemText !== item.str ? { text: itemText } : {}),
       spaceBefore: painted[0]?.spacesBefore > 0,
+      paintRuns: paintRunsOf(itemText, painted),
     };
     cursor = start + text.length;
   });
@@ -510,7 +565,15 @@ export async function extractPageText(page, viewport, pageIndex, canvas, fontFac
     if (paintStyles[itemIndex]?.letterSpacing) object.letterSpacing = paintStyles[itemIndex].letterSpacing;
     // Gaps between words the PDF left without painting a space, to be repeated on export.
     if (paintStyles[itemIndex]?.spaceGaps) object.spaceGaps = paintStyles[itemIndex].spaceGaps;
-    extracted.push({ object, itemIndex, spaceBefore: Boolean(paintStyles[itemIndex]?.spaceBefore) });
+    const spaceBefore = Boolean(paintStyles[itemIndex]?.spaceBefore);
+    const paintRuns = paintStyles[itemIndex]?.paintRuns;
+    if (paintRuns) {
+      splitByPaint(object, paintRuns).forEach((part, index) => (
+        extracted.push({ object: part, itemIndex, spaceBefore: index === 0 && spaceBefore })
+      ));
+    } else {
+      extracted.push({ object, itemIndex, spaceBefore });
+    }
   }
   const objects = joinWordsSplitAtSpaces(extracted, content.items);
   for (const object of objects) {
@@ -519,6 +582,25 @@ export async function extractPageText(page, viewport, pageIndex, canvas, fontFac
     object.textOpacity = calibratable ? calibrateTextOpacity(canvas, object) : 1;
   }
   return groupTextObjectsIntoParagraphs(objects);
+}
+
+/**
+ * One run per stretch of `object`'s text painted alike (`paintRuns`), each
+ * placed by its share of the run's natural width.
+ */
+function splitByPaint(object, paintRuns) {
+  const natural = (text) => sourceTextWidth(object, text) || text.length;
+  const total = natural(object.text);
+  return paintRuns.map(({ from, to, color, invisible }) => {
+    const text = object.text.slice(from, to);
+    const x = object.x + object.w * natural(object.text.slice(0, from)) / total;
+    const w = Math.max(4, object.w * natural(text) / total);
+    const part = { ...object, id: uid(), text, x, w, color, sourceX: x, sourceW: w };
+    delete part.spaceGaps;
+    delete part.invisible;
+    if (invisible) part.invisible = true;
+    return part;
+  });
 }
 
 /** Letters short enough that letter spacing could not be measured in them. */
@@ -584,7 +666,7 @@ function joinRuns(first, second) {
   if (!first.letterSpacing || (second.letterSpacing && lettersOf(second) > lettersOf(first))) {
     if (second.letterSpacing) first.letterSpacing = second.letterSpacing;
   }
-  first.text = `${first.text} ${second.text}`;
+  first.text = `${first.text.trimEnd()} ${second.text.trimStart()}`;
   first.w = second.x + second.w - first.x;
   first.sourceW = first.w;
   const naturalWidth = sourceTextWidth(first, first.text);

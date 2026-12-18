@@ -35,9 +35,16 @@ const MAX_RESOURCE_DEPTH = 8;
  */
 export const fontIdentityKey = (name) => String(name || "").replace(/[^a-z0-9+]/gi, "").toLowerCase();
 
+/**
+ * Text detection puts this (U+034F COMBINING GRAPHEME JOINER, which shows
+ * nothing) before a glyph that the PDF painted as an accent over the glyph
+ * before it, whatever text the PDF gives that accent.
+ */
+export const ACCENT_MARK = "\u034f";
+
 const isWhitespace = (character) => /\s/u.test(character);
-/** Invisible format characters (zero-width space, joiners, direction marks) draw nothing. */
-const isInvisible = (character) => /\p{Cf}/u.test(character);
+/** Invisible format characters (zero-width space, joiners, direction marks) and the accent mark draw nothing. */
+const isInvisible = (character) => /\p{Cf}/u.test(character) || character === ACCENT_MARK;
 
 /**
  * The characters PDF.js spells out when it extracts text (ligatures and other
@@ -252,7 +259,7 @@ export async function collectSourceGlyphs(pdfDocumentProxy, pdfjsLib) {
  * of its own. Punctuation pulled back by kerning or condensed spacing ("Р."
  * or "У,") does take room, and stays what it is.
  */
-const isOverlaidAccent = (glyph, back) => (
+export const isOverlaidAccent = (glyph, back) => (
   back > 0
   && (Number(glyph.width) || 0) <= ACCENT_ADVANCE
   && !/[\p{L}\p{N}]/u.test(glyph.unicode || "")
@@ -296,11 +303,21 @@ function addAccentedGlyphs(accented, baseUses) {
       const letter = { ...pair, width: baseWidth, accent: { ...pair.accent, after: back - accentWidth } };
       const baseText = base.unicode || "";
       const pairText = baseText + (accent.unicode || "");
+      const accentText = accent.unicode || "";
+      const spellings = [baseText + ACCENT_MARK + accentText, baseText.normalize("NFC") + ACCENT_MARK + accentText];
+      // A combining accent comes out of text extraction composed with its
+      // letter, and a control character cannot be typed; any other text
+      // (a comma, an apostrophe) is only the accent where it is marked.
+      if (/^[\p{M}\p{C}]+$/u.test(accentText)) spellings.push(pairText, pairText.normalize("NFC"));
       if (baseText) {
-        // A combining accent comes out of text extraction composed with its letter.
-        for (const spelling of [pairText, pairText.normalize("NFC")]) {
+        for (const spelling of spellings) {
           if (!table.glyphs.has(spelling)) table.glyphs.set(spelling, pair);
         }
+      }
+      // The accent alone, where text detection gave it an item of its own.
+      const accentAlone = ACCENT_MARK + accentText;
+      if (!table.glyphs.has(accentAlone)) {
+        table.glyphs.set(accentAlone, { code: accent.originalCharCode, width: Number(accent.width) || 0 });
       }
       // An accent with text of its own has its own place in the extracted
       // text: next to the letter (the pair above) or in an item of its own,

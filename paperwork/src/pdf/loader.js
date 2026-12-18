@@ -1,6 +1,7 @@
 /** Opening a PDF: render its pages and detect the editable objects on them. */
 
 import { collectSourceGlyphs } from "../../lib/source-fonts.js";
+import { sourceTextWidth } from "../canvas-text.js";
 import { collectDocumentFonts } from "../document-fonts.js";
 import { RENDER_SCALE } from "../constants.js";
 import { notify, state } from "../state.js";
@@ -60,7 +61,7 @@ async function detectPageObjects({ page, viewport, canvas, pageIndex, pageSize, 
   if (painted.hasFullPageImage || !pageObjects.length) {
     pageObjects.push(...extractFlattenedRegions(canvas, pageIndex));
   }
-  const restored = restoreEditMapObjects(editMap, pageObjects, pageIndex, pageSize);
+  const restored = restoreEditMapObjects(editMap, pageObjects, pageIndex, pageSize, { measureText: sourceTextWidth });
   inferTextAlignments(restored);
   return {
     pageObjects: withoutRegionsCoveredBySemanticObjects(restored),

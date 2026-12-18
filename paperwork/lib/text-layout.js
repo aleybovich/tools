@@ -34,9 +34,11 @@ function sourceLineBreaks(object, text) {
   const lines = object?.paragraphLines;
   if (!(lines?.length > 1)) return null;
   const texts = lines.map((line) => String(line?.text || "").trim()).filter(Boolean);
-  if (texts.join(" ").replace(/[\t ]+/g, " ") !== text) return null;
+  const joined = texts.join(" ").replace(/[\t ]+/g, " ");
+  if (joined.normalize("NFC") !== text.normalize("NFC")) return null;
   if (Number.isFinite(object.sourceW) && Math.abs(object.w - object.sourceW) > 1) return null;
-  return texts;
+  // The text can come composed where the source had accents apart (see `resolveFont`).
+  return joined === text ? texts : texts.map((line) => line.normalize("NFC"));
 }
 
 /**

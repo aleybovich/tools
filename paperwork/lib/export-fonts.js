@@ -32,7 +32,7 @@ const REPLACEMENT_CHARACTER = "?";
 const isBold = (object) => Number(object.fontWeight) >= 600;
 const isItalic = (object) => object.fontStyle === "italic" || object.fontStyle === "oblique";
 /** Whitespace and invisible format characters need no glyph. */
-const needsGlyph = (character) => !/[\s\p{Cf}]/u.test(character);
+const needsGlyph = (character) => !/[\s\p{Cf}\u034f]/u.test(character);
 
 /** Words in a font name that say nothing about which face of the family it is. */
 const NEUTRAL_NAME_WORDS = /regular|roman|book|normal|psmt|mt|ps/g;
@@ -434,7 +434,7 @@ export function createExportFontResolver({
       // pdf-lib draws combining accents without placing them over their
       // letter, so only the PDF's own glyphs (which may be built that way)
       // take the text as typed before its composed form.
-      const order = candidate.kind === "source" ? spellings : [...spellings].reverse();
+      const order = candidate.kind === "source" || !/\p{M}/u.test(text) ? spellings : [...spellings].reverse();
       for (const spelling of order) {
         const missing = candidate.unsupportedCharacters(spelling);
         if (!missing.length) {

@@ -338,5 +338,28 @@ test("a mark painted as an accent does not stand for the punctuation it is named
   ]);
   const table = (await collectSourceGlyphs(document, pdfjsLib)).get("abcdef+serif");
   assert.equal(table.glyphs.get(",").code, 4);
-  assert.equal(table.glyphs.get("ô,").accent.code, 2);
+  // "ô," is a letter and a comma; only the marked text is the accented letter.
+  assert.equal(table.glyphs.get("ô,"), undefined);
+  assert.equal(table.glyphs.get("ô\u034f,").accent.code, 2);
+  // The accent alone, as detection gives it when it is an item of its own.
+  assert.equal(table.glyphs.get("\u034f,").code, 2);
+
+  const font = createSourceGlyphFont({
+    output: { context: { register: (object) => ({ ref: object }), obj: (value) => value } },
+    PDFLib: fakePdfLib(),
+    copier: { copy: (dictionary) => dictionary },
+    dictionary: {},
+    bytesPerCode: 1,
+    glyphs: table.glyphs,
+    compatibility: table.compatibility,
+    name: "Test",
+  });
+  const shown = (text) => {
+    const page = fakePage();
+    font.drawText(page, text, { size: 10, color: "black" });
+    return page.operators.find((operator) => operator.name === "TJ").args[0];
+  };
+  assert.deepEqual(shown("ô,a"), ["<010403>"]);
+  assert.deepEqual(shown("ô\u034f,a"), ["<01>", 139, "<0203>"]);
+  assert.deepEqual(font.unsupportedCharacters("ô\u034f,a"), []);
 });

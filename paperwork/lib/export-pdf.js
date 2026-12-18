@@ -109,13 +109,23 @@ function textMetrics(object, matched) {
   };
 }
 
-/** Draw one line of text under a transform, optionally invisible. */
+/**
+ * Draw one line of text under a transform, optionally invisible. The line
+ * is marked content of its own: without that, a reader (PDF.js among them)
+ * reads text objects side by side on a line as one run, so pieces of a line
+ * in different colours would come back as one piece in one colour.
+ */
 function drawTextLine(pdfPage, PDFLib, line, { font, matrix, invisible, y, ...textOptions }) {
-  const operators = [PDFLib.pushGraphicsState(), PDFLib.concatTransformationMatrix(...matrix)];
+  const { PDFOperator, PDFOperatorNames, PDFName } = PDFLib;
+  const operators = [
+    PDFOperator.of(PDFOperatorNames.BeginMarkedContent, [PDFName.of("Span")]),
+    PDFLib.pushGraphicsState(),
+    PDFLib.concatTransformationMatrix(...matrix),
+  ];
   if (invisible) operators.push(PDFLib.setTextRenderingMode(PDFLib.TextRenderingMode.Invisible));
   pdfPage.pushOperators(...operators);
   font.drawText(pdfPage, line, { x: 0, y, ...textOptions });
-  pdfPage.pushOperators(PDFLib.popGraphicsState());
+  pdfPage.pushOperators(PDFLib.popGraphicsState(), PDFOperator.of(PDFOperatorNames.EndMarkedContent));
 }
 
 /**
@@ -139,7 +149,9 @@ function lineTargets(object, lines, { multiline, scaleX, measureEditorText }) {
     }
     const sourceLines = (object.paragraphLines || []).filter((line) => String(line?.text || "").trim());
     const keepsSourceLines = sourceLines.length === lines.length
-      && sourceLines.every((line, index) => String(line.text).trim() === lines[index] && line.w > 0);
+      && sourceLines.every((line, index) => (
+        String(line.text).trim().normalize("NFC") === lines[index].normalize("NFC") && line.w > 0
+      ));
     if (keepsSourceLines) {
       return sourceLines.map((line) => ({
         width: line.w,
