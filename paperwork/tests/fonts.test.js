@@ -330,3 +330,13 @@ test("gaps the source left between words are drawn as they were, others as space
   // The gap is measured from the end of the letter, letter spacing included.
   assert.deepEqual(shown({ spaceGaps: [0.5, null], characterSpacing: 1 }), ["<41>", -400, "<412041>"]);
 });
+
+test("a mark painted as an accent does not stand for the punctuation it is named after", async () => {
+  const glyph = (unicode, originalCharCode, width) => ({ unicode, originalCharCode, width });
+  const { pdfjsLib, document } = fakePdfJsDocument("ABCDEF+Serif", [
+    glyph("ô", 1, 480), 139, glyph(",", 2, 0), glyph("a", 3, 500), glyph(",", 4, 250),
+  ]);
+  const table = (await collectSourceGlyphs(document, pdfjsLib)).get("abcdef+serif");
+  assert.equal(table.glyphs.get(",").code, 4);
+  assert.equal(table.glyphs.get("ô,").accent.code, 2);
+});

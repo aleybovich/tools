@@ -98,6 +98,7 @@ function textObjectFromSavedEntry(saved, text, pageIndex, box) {
 }
 
 const normalizeWhitespace = (text) => String(text).replace(/\s+/g, " ").trim();
+const withoutWhitespace = (text) => String(text).replace(/\s+/g, "");
 
 function centerIsInside(object, box) {
   const centerX = object.x + object.w / 2;
@@ -164,13 +165,17 @@ export function restoreEditMapObjects(editMap, pageObjects, pageIndex, pageSize)
   // First give every entry the chance to claim its exact single-run match, so
   // a large box cannot swallow a neighbour that has an entry of its own.
   const unmatched = entries.filter((entry) => {
-    const match = detectedText.find((object) => (
-      !claimed.has(object)
-      && normalizeWhitespace(object.text) === entry.normalizedText
-      && centerIsInside(object, entry.box)
-    ));
+    const candidates = detectedText.filter((object) => !claimed.has(object) && centerIsInside(object, entry.box));
+    // Detection can lose the spaces of tightly set text; the saved text has them.
+    const match = candidates.find((object) => normalizeWhitespace(object.text) === entry.normalizedText)
+      ?? candidates.find((object) => withoutWhitespace(object.text) === withoutWhitespace(entry.text));
     if (!match) return true;
     claimed.add(match);
+    if (normalizeWhitespace(match.text) !== entry.normalizedText) {
+      match.text = entry.text;
+      delete match.spaceGaps;
+      delete match.paragraphLines;
+    }
     applySavedStyle(match, entry);
     return false;
   });

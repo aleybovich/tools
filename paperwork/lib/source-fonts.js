@@ -181,7 +181,14 @@ export async function collectSourceGlyphs(pdfDocumentProxy, pdfjsLib) {
     const entry = { code, width: Number.isFinite(width) ? width : 0 };
     const composed = unicode.normalize("NFC");
     for (const spelling of [unicode, composed]) {
-      if (spelling && !table.glyphs.has(spelling)) table.glyphs.set(spelling, entry);
+      const known = spelling ? table.glyphs.get(spelling) : null;
+      // An accent painted over another glyph can carry the text of a mark
+      // that takes room (LibreOffice gives some the text ","): the real one
+      // is the glyph for that text.
+      const takesRoom = (glyph) => glyph.width > ACCENT_ADVANCE;
+      if (spelling && (!known || (!known.accent && !takesRoom(known) && takesRoom(entry)))) {
+        table.glyphs.set(spelling, entry);
+      }
     }
     // Extracted text spells ligatures and similar glyphs out; see `createGlyphMatcher`.
     const spelledOut = spellingInExtractedText(unicode);

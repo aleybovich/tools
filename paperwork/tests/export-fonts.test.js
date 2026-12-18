@@ -178,3 +178,12 @@ test("letter spacing is part of a font file's width, spaces included", async () 
   font.drawText(output.addPage([300, 100]), "мир мир", { x: 10, y: 50, size, color: PDFLib.rgb(0, 0, 0) });
   await output.save();
 });
+
+test("text typed with combining accents is drawn composed in a font file", async () => {
+  const { resolveFont } = await resolverWith();
+  const typed = "To\u0302i o\u031b\u0309 nha\u0300";
+  const { font, text } = await resolveFont({ type: "text", fontFamily: "Helvetica" }, typed);
+  assert.equal(font.kind, "fallback");
+  // pdf-lib would leave the accents beside their letters.
+  assert.equal(text, typed.normalize("NFC"));
+});

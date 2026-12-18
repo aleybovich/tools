@@ -56,6 +56,8 @@ function collectPaintedCharacters(operatorList) {
   let spacesBefore = 0;
   // Text-space advance PDF.js left out of its text positions since the text was last placed.
   let unplaced = 0;
+  // Counts the operators that place text: PDF.js catches up on its lag at each.
+  let placement = 0;
 
   for (let index = 0; index < operatorList.fnArray.length; index += 1) {
     const operation = operatorList.fnArray[index];
@@ -80,6 +82,7 @@ function collectPaintedCharacters(operatorList) {
       graphics.characterSpacing = Number(args?.[0]) || 0;
     } else if (placingOperations.has(operation)) {
       unplaced = 0;
+      placement += 1;
     } else if (operation === OPS.setWordSpacing) {
       graphics.wordSpacing = Number(args?.[0]) || 0;
     } else if (operation === OPS.showText) {
@@ -117,7 +120,7 @@ function collectPaintedCharacters(operatorList) {
         const gap = previousWasLetter && isLetter ? spacing + moved : null;
         // A space the PDF painted and then moved the text past (a gap left
         // for something painted elsewhere): the whole gap between the words.
-        const wordGap = isLetter && run?.spaces && run.moved ? run.width : null;
+        const wordGap = isLetter && run?.spaces && run.moved && run.width >= MINIMUM_REDRAWN_GAP ? run.width : null;
         const unplacedWidth = takenForDiacritic(unicode) ? (Number(glyph?.width) / 1000 || 0) * graphics.fontSize : 0;
         units.forEach((character, unit) => {
           characters.push({
@@ -134,6 +137,7 @@ function collectPaintedCharacters(operatorList) {
                 distance: isLetter && run ? run.width : null,
                 unplacedBefore: unplaced,
                 unplacedWidth,
+                placement,
                 fontSize: graphics.fontSize,
               }
               : { gap: null }),
@@ -170,6 +174,13 @@ function collectPaintedCharacters(operatorList) {
  */
 /** The gap between letters (ems) from which PDF.js puts a space between them. */
 const PDFJS_SPACE_GAP = 0.102;
+/**
+ * The narrowest gap after a painted space (ems) that is redrawn as a gap of
+ * its own rather than as a space: it is drawn without the space glyph, so it
+ * has to be wide enough, with room to spare, for a reader to see a space in
+ * it. (A gap PDF.js put a space into had no space glyph in the source either.)
+ */
+const MINIMUM_REDRAWN_GAP = 0.15;
 
 const takenForDiacritic = (unicode) => !/^\s/u.test(unicode) && /\p{Mn}/u.test(unicode);
 
@@ -230,26 +241,38 @@ function insertedSpaces(text, painted) {
  * text after it is pulled back over it (tightly condensed text), and it puts
  * in no space before a glyph it takes for a diacritic (see
  * `takenForDiacritic`), even where that is a whole letter as far from the one
- * before as letters it does part with a space. A space goes back in both cases.
+ * before as letters it does part with a space. A space goes back in both
+ * cases. After such a glyph, on the other hand, PDF.js can put in a space
+ * between two letters that touch: that one goes.
  */
 function withSkippedSpaces(text, painted) {
   let result = "";
   let position = 0;
-  let afterSpace = false;
+  let pending = "";
+  let before = null;
   for (const character of text) {
-    const length = /\s/u.test(character) ? 0 : matchingForm(character).length;
-    const glyph = painted[position];
-    const spaceWasPainted = glyph?.spacesBefore > 0;
-    const spaceWasSkipped = glyph?.unplacedWidth > 0 && glyph.gap >= PDFJS_SPACE_GAP;
-    if (length && position > 0 && !afterSpace && (spaceWasPainted || spaceWasSkipped)) {
-      result += " ";
+    if (/\s/u.test(character)) {
+      pending += character;
+      continue;
     }
-    result += character;
-    if (/\s/u.test(character)) afterSpace = true;
-    else if (length) afterSpace = false;
+    const length = matchingForm(character).length;
+    const glyph = painted[position];
+    if (length && position > 0) {
+      const spaceWasPainted = glyph?.spacesBefore > 0;
+      const spaceWasSkipped = glyph?.unplacedWidth > 0 && glyph.gap >= PDFJS_SPACE_GAP;
+      // After such a glyph PDF.js measures from the letter before it, and
+      // puts in a space for a gap it has already counted.
+      const spaceIsSpurious = before?.unplacedWidth > 0 && !spaceWasPainted
+        && Number.isFinite(glyph?.gap) && glyph.gap < PDFJS_SPACE_GAP;
+      if (pending && spaceIsSpurious) pending = "";
+      else if (!pending && (spaceWasPainted || spaceWasSkipped)) pending = " ";
+    }
+    result += pending + character;
+    pending = "";
+    if (length) before = glyph;
     position += length;
   }
-  return result;
+  return result + pending;
 }
 
 /** The paint of an item that is an accent alone, from the letter painted before it. */
@@ -303,7 +326,12 @@ async function getTextPaintStyles(page, items) {
     // The advance of letters PDF.js read as zero-width diacritics, in text
     // space at the item's font size: before the item, then within it.
     const unplacedBefore = painted[0]?.unplacedBefore || 0;
-    let unplacedWidth = painted.reduce((sum, character) => sum + (character.unplacedWidth || 0), 0);
+    // Where the item goes on past an operator that places text, the gap PDF.js
+    // measures there already makes up for the advance it left out before.
+    const lastPlacement = painted.findLast((character) => character.glyphStart)?.placement;
+    let unplacedWidth = painted
+      .filter((character) => character.placement === lastPlacement)
+      .reduce((sum, character) => sum + (character.unplacedWidth || 0), 0);
     // Such letters at the end of the item lose the gap before them as well
     // (spaces included): PDF.js only counts a gap when it reaches the next
     // letter it places.
@@ -322,6 +350,7 @@ async function getTextPaintStyles(page, items) {
       letterSpacing: spacingIsInText ? 0 : letterSpacingOf(painted, inserted.positions),
       ...(inserted.gaps.some(Number.isFinite) ? { spaceGaps: inserted.gaps } : {}),
       ...(itemText !== item.str ? { text: itemText } : {}),
+      spaceBefore: painted[0]?.spacesBefore > 0,
     };
     cursor = start + text.length;
   });
@@ -481,12 +510,85 @@ export async function extractPageText(page, viewport, pageIndex, canvas, fontFac
     if (paintStyles[itemIndex]?.letterSpacing) object.letterSpacing = paintStyles[itemIndex].letterSpacing;
     // Gaps between words the PDF left without painting a space, to be repeated on export.
     if (paintStyles[itemIndex]?.spaceGaps) object.spaceGaps = paintStyles[itemIndex].spaceGaps;
+    extracted.push({ object, itemIndex, spaceBefore: Boolean(paintStyles[itemIndex]?.spaceBefore) });
+  }
+  const objects = joinWordsSplitAtSpaces(extracted, content.items);
+  for (const object of objects) {
     // The calibration compares upright boxes, so it cannot judge rotated text.
     const calibratable = !object.invisible && !isRotatedText(object);
     object.textOpacity = calibratable ? calibrateTextOpacity(canvas, object) : 1;
-    extracted.push(object);
   }
-  return groupTextObjectsIntoParagraphs(extracted);
+  return groupTextObjectsIntoParagraphs(objects);
+}
+
+/** Letters short enough that letter spacing could not be measured in them. */
+const UNMEASURED_LETTERS = 4;
+
+/**
+ * Join text runs that PDF.js split at a space the PDF painted: in text
+ * condensed enough that the space is narrower than PDF.js expects, it makes
+ * every word an item of its own, with the space as an item in between. Left
+ * apart, the words would be redrawn without the spaces between them. `runs`
+ * are `{ object, itemIndex, spaceBefore }` in the order of `items`;
+ * `spaceBefore` tells whether the PDF painted a space before the run.
+ */
+function joinWordsSplitAtSpaces(runs, items) {
+  const joined = [];
+  let previous = null;
+  for (const run of runs) {
+    if (previous && isSameLineAfterSpace(previous, run, items)) {
+      joinRuns(previous.object, run.object);
+      previous.itemIndex = run.itemIndex;
+      continue;
+    }
+    joined.push(run.object);
+    previous = run;
+  }
+  return joined;
+}
+
+function isSameLineAfterSpace(first, second, items) {
+  // PDF.js also puts in space items of its own; only a space the PDF painted counts.
+  if (!second.spaceBefore) return false;
+  const between = items.slice(first.itemIndex + 1, second.itemIndex);
+  if (!between.length || !between.every((item) => item.str && !item.str.trim())) return false;
+  const a = first.object;
+  const b = second.object;
+  const gap = b.x - (a.x + a.w);
+  const lettersOf = (object) => object.text.replace(/\s/gu, "").length;
+  const spacingAgrees = Math.abs((a.letterSpacing || 0) - (b.letterSpacing || 0)) < 0.005
+    || (!a.letterSpacing && lettersOf(a) < UNMEASURED_LETTERS)
+    || (!b.letterSpacing && lettersOf(b) < UNMEASURED_LETTERS);
+  return a.fontRawName === b.fontRawName
+    && Math.abs(a.fontSize - b.fontSize) < 0.01
+    && a.color === b.color
+    && Boolean(a.invisible) === Boolean(b.invisible)
+    && Math.abs(a.textRotation) < 0.5 && Math.abs(b.textRotation) < 0.5
+    && Math.abs(a.y - b.y) < 0.5
+    && spacingAgrees
+    && gap >= -0.05 * a.fontSize
+    && gap <= 0.6 * a.fontSize;
+}
+
+/** Append the run `second` to `first`, parted by a space. */
+function joinRuns(first, second) {
+  const runsOf = (object) => (object.text.trim().match(/\s+/gu) || []).length;
+  if (first.spaceGaps || second.spaceGaps) {
+    first.spaceGaps = [
+      ...(first.spaceGaps || Array(runsOf(first)).fill(null)),
+      null,
+      ...(second.spaceGaps || Array(runsOf(second)).fill(null)),
+    ];
+  }
+  const lettersOf = (object) => object.text.replace(/\s/gu, "").length;
+  if (!first.letterSpacing || (second.letterSpacing && lettersOf(second) > lettersOf(first))) {
+    if (second.letterSpacing) first.letterSpacing = second.letterSpacing;
+  }
+  first.text = `${first.text} ${second.text}`;
+  first.w = second.x + second.w - first.x;
+  first.sourceW = first.w;
+  const naturalWidth = sourceTextWidth(first, first.text);
+  first.textScaleX = naturalWidth > 0 ? clamp(first.w / naturalWidth, 0.5, 2) : 1;
 }
 
 /**

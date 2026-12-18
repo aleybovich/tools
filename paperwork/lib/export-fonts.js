@@ -418,9 +418,10 @@ export function createExportFontResolver({
 
   /**
    * Choose a font for `text` in the style of `object`.
-   * Returns `{ font, text }`. `text` is the input, or its composed form when
-   * the font only has the letters that way (text typed as a base letter plus
-   * a combining accent), with characters no font can draw replaced.
+   * Returns `{ font, text }`. `text` is the input or its composed form (text
+   * typed as a base letter plus a combining accent), with characters no font
+   * can draw replaced. A font file drawn by pdf-lib gets the composed form
+   * where it has the letters that way.
    */
   return async function resolveFont(object, text) {
     const spellings = [...new Set([text, text.normalize("NFC")])];
@@ -430,7 +431,11 @@ export function createExportFontResolver({
     for (const create of candidatesFor(object)) {
       const candidate = await create();
       if (!candidate) continue;
-      for (const spelling of spellings) {
+      // pdf-lib draws combining accents without placing them over their
+      // letter, so only the PDF's own glyphs (which may be built that way)
+      // take the text as typed before its composed form.
+      const order = candidate.kind === "source" ? spellings : [...spellings].reverse();
+      for (const spelling of order) {
         const missing = candidate.unsupportedCharacters(spelling);
         if (!missing.length) {
           const font = await candidate.use();

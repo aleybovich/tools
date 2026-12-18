@@ -201,3 +201,15 @@ test("a saved piece that detection reads as part of a longer run is not restored
   // The run holds both pieces; only the text detection did not find comes back.
   assert.deepEqual(restored.map((object) => object.text), ["Tran Thi Hong, born 1990", "Elsewhere"]);
 });
+
+test("a run detection read without its spaces takes the saved text", () => {
+  const detected = textRun("Новыйрайон,площадь", 100, { x: 50, w: 180, spaceGaps: [0.5] });
+  const editMap = {
+    version: 3,
+    objects: [{ type: "text", page: 0, x: 50, y: 100, w: 180, h: 14, text: "Новый район, площадь", fontSize: 12 }],
+  };
+  const restored = restoreEditMapObjects(editMap, [detected], 0, { width: 600, height: 800 });
+  assert.equal(restored.length, 1);
+  assert.equal(restored[0].text, "Новый район, площадь");
+  assert.equal(restored[0].spaceGaps, undefined);
+});
