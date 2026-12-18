@@ -21,8 +21,11 @@ const MINIMUM_LETTER_SPACING = 0.01;
  * PDF.js spells some glyphs out in its text items (a ligature as its
  * letters) and puts spaces where the PDF only moves to the next word; both
  * sides are therefore compared in compatibility form and without whitespace.
+ * Accents are left out: a PDF may paint one as a glyph of its own, which
+ * the text item joins with its letter. Decomposing (not composing) keeps
+ * the form of a string equal to the forms of its glyphs put together.
  */
-const matchingForm = (text) => String(text).normalize("NFKC").replace(/\s+/gu, "");
+const matchingForm = (text) => String(text).normalize("NFKD").replace(/[\s\p{M}]+/gu, "");
 
 /**
  * Replay a page's operator list and return every painted glyph with the fill
@@ -46,6 +49,8 @@ function collectPaintedCharacters(operatorList) {
   const characters = [];
   const stack = [];
   let graphics = { fillColor: "#000000", invisible: false, fontSize: 0, characterSpacing: 0 };
+  // Spaces can be painted by a text operator of their own, so this runs across operators.
+  let spacesBefore = 0;
 
   for (let index = 0; index < operatorList.fnArray.length; index += 1) {
     const operation = operatorList.fnArray[index];
@@ -70,7 +75,6 @@ function collectPaintedCharacters(operatorList) {
       const spacing = graphics.fontSize > 0 ? graphics.characterSpacing / graphics.fontSize : 0;
       let previousWasLetter = false;
       let moved = 0;
-      let spacesBefore = 0;
       for (const glyph of args?.[0] || []) {
         if (typeof glyph === "number") {
           // A number moves the following text back by that many thousandths of the font size.
@@ -79,8 +83,13 @@ function collectPaintedCharacters(operatorList) {
         }
         const unicode = glyph?.unicode || "";
         const isLetter = !glyph?.isSpace && Boolean(unicode.trim());
-        const gap = previousWasLetter && isLetter ? spacing + moved : null;
         const units = matchingForm(unicode).split("");
+        if (!units.length && unicode.trim()) {
+          // An accent painted on its own: part of the letter before it.
+          moved = 0;
+          continue;
+        }
+        const gap = previousWasLetter && isLetter ? spacing + moved : null;
         units.forEach((character, unit) => {
           characters.push({
             character,
@@ -89,7 +98,8 @@ function collectPaintedCharacters(operatorList) {
             ...(unit === 0 ? { glyphStart: true, gap, spacesBefore } : { gap: null }),
           });
         });
-        spacesBefore = units.length ? 0 : spacesBefore + 1;
+        if (units.length) spacesBefore = 0;
+        else if (!isLetter && (glyph?.isSpace || unicode)) spacesBefore += 1;
         previousWasLetter = isLetter;
         moved = 0;
       }
@@ -137,11 +147,14 @@ async function getTextPaintStyles(page, items) {
     }
     skipped = 0;
     const painted = characters.slice(start, start + text.length);
-    // Spaces PDF.js put in for wide gaps between letters already stand for
-    // the letter spacing; it must not be applied on top of them.
-    const paintedSpaces = painted.slice(1).reduce((sum, character) => sum + (character.spacesBefore || 0), 0);
+    // Where the gaps between letters are so wide that PDF.js put in a space
+    // between most of them, those spaces already stand for the letter
+    // spacing; it must not be applied on top of them. A space here and there
+    // only stands for a gap between words the PDF did not paint as a space.
+    const paintedSpaces = painted.slice(1).filter((character) => character.spacesBefore > 0).length;
     const textSpaces = (String(item.str).trim().match(/\s+/gu) || []).length;
-    const spacingIsInText = textSpaces > paintedSpaces;
+    const letters = painted.filter(({ glyphStart }) => glyphStart).length;
+    const spacingIsInText = textSpaces - paintedSpaces >= Math.max(2, letters / 2);
     const counts = new Map();
     for (const { color } of painted) counts.set(color, (counts.get(color) || 0) + 1);
     styles[itemIndex] = {
