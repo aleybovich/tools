@@ -1,9 +1,10 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 
-import { genericFontFamily, normalizedFontKey } from "../lib/fonts.js";
+import { fitsStandardFontEncoding, genericFontFamily, normalizedFontKey } from "../lib/fonts.js";
 import { createSourceGlyphFont, fontIdentityKey } from "../lib/source-fonts.js";
 import { findLocalFont } from "../src/local-fonts.js";
+import { installedFontNames } from "../src/preview-fonts.js";
 
 /** Just enough of PDF-lib to record what a source-glyph font writes. */
 function fakePdfLib() {
@@ -134,4 +135,18 @@ test("installed fonts are matched by PostScript name, full name, then family and
   assert.equal(find("Arial", true, true), null);
   assert.equal(find("Calibri"), null);
   assert.equal(find(""), null);
+});
+
+test("standard PDF fonts cover Western text only", () => {
+  assert.equal(fitsStandardFontEncoding("Café – “quoted”, 10 €\nnext line"), true);
+  assert.equal(fitsStandardFontEncoding("Привет"), false);
+  assert.equal(fitsStandardFontEncoding("Nguyễn"), false);
+  assert.equal(fitsStandardFontEncoding(""), true);
+});
+
+test("a PDF font name is looked up among installed fonts under its usual spellings", () => {
+  assert.deepEqual(installedFontNames("ABCDEF+LiberationSerif-Bold"), ["LiberationSerif-Bold", "Liberation Serif Bold"]);
+  assert.deepEqual(installedFontNames("Arial,Bold"), ["Arial,Bold", "Arial-Bold", "Arial Bold"]);
+  assert.deepEqual(installedFontNames("Times New Roman"), ["Times New Roman"]);
+  assert.deepEqual(installedFontNames(""), []);
 });

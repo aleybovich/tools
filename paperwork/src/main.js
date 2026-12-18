@@ -4,13 +4,15 @@ import { deleteObject } from "./commands.js";
 import { exportPdf } from "./export.js";
 import { redo, undo } from "./history.js";
 import { loadPdf, PasswordProtectedError } from "./pdf/loader.js";
+import { onSubstituteFontLoaded, substituteFontFamily } from "./preview-fonts.js";
 import { InvalidProjectError, openProject, saveProject } from "./project.js";
-import { select, selectedObject, state, subscribe } from "./state.js";
+import { notify, select, selectedObject, state, subscribe } from "./state.js";
 import { $ } from "./utils/dom.js";
 import { chooseImage, initInsertControls, openTableDialog } from "./ui/insert.js";
 import { initPointerInteractions } from "./ui/pointer.js";
 import { renderProperties } from "./ui/properties-panel.js";
 import { renderObjects, renderSelection } from "./ui/renderer.js";
+import { fitTextBox } from "./ui/text-preview.js";
 import { toast } from "./ui/toast.js";
 import { initToolbar, setTool } from "./ui/tools.js";
 import { applyZoom, initZoomControls } from "./ui/zoom.js";
@@ -34,6 +36,17 @@ subscribe((change) => {
   else if (change.selection) renderSelection();
   if (change.document || change.objects || change.selection) renderProperties();
   if (change.history) renderHistoryButtons();
+});
+
+// Text typed before its substitute font arrived was measured in the browser's default font.
+onSubstituteFontLoaded((family) => {
+  // An open text editor fits and redraws its text when it closes; redrawing now would close it.
+  if ($(".object.editing")) return;
+  for (const object of state.objects) {
+    const redrawn = object.type === "text" || (object.type === "pdfText" && object.modified);
+    if (redrawn && !object.deleted && substituteFontFamily(object) === family) fitTextBox(object);
+  }
+  notify({ objects: true });
 });
 
 const isPdfFile = (file) => file.type === "application/pdf" || /\.pdf$/i.test(file.name);

@@ -77,8 +77,11 @@ it, per text block, in this order:
    plain Western text;
 4. a bundled Noto Sans or Noto Serif in the matching weight and slant.
 
-Cases 3 and 4 change the typeface of that text block, and the status message
-after export says which font was replaced by which. Substitute fonts are
+A text block is always drawn in one font, so a single missing letter moves
+the whole block. Cases 3 and 4 change its typeface, and the status message
+after export says which font was replaced by which. The editor shows such a
+block the way it will be exported: in the installed font if the browser can
+read installed fonts, otherwise in the bundled Noto face. Substitute fonts are
 embedded whole, so an export that needs them grows by roughly 0.1-1 MB per
 font.
 
@@ -101,6 +104,7 @@ src/state.js             the single state object and its change bus
 src/history.js           undo/redo over snapshots
 src/commands.js          every mutation of an object goes through here
 src/document-fonts.js    fonts of the open PDF: the Font list, style of new text
+src/preview-fonts.js     editor fonts for text the export has to move to another font
 src/pdf/                 loading and detection (text, images, vectors, scans)
 src/ui/                  rendering, pointer handling, panels, dialogs
 src/project*.js          .paperwork files (validated on load)

@@ -117,6 +117,21 @@ function mayBeEmbedded(program) {
   return (flags & 0x000f) !== RESTRICTED_LICENSE;
 }
 
+/**
+ * Glyph substitutions to leave out when PDF-lib lays out text, so that every
+ * character is drawn with exactly the glyph the font's character map names.
+ *
+ * Fonts may replace a letter by its parts (Noto draws "ị" as "i" plus a dot
+ * below). The text looks the same, but the text-extraction map PDF-lib
+ * writes then names the wrong letters: "i" reads back as "ị" or the other
+ * way round, breaking search, copying, and reopening the export. PDF-lib
+ * does not apply glyph positioning either way, so nothing visible is lost
+ * beyond optional ligatures.
+ */
+const NO_GLYPH_SUBSTITUTION = Object.fromEntries(
+  ["ccmp", "locl", "rlig", "liga", "clig", "calt", "rclt", "dlig", "frac", "numr", "dnom"].map((feature) => [feature, false]),
+);
+
 /** Remember the answers of a per-character predicate. */
 function memoized(predicate) {
   const answers = new Map();
@@ -211,7 +226,9 @@ export function createExportFontResolver({
     return {
       kind,
       unsupportedCharacters: charactersWithout(supports),
-      use: () => (embedded ??= output.embedFont(bytes, { subset: false }).then((font) => pdfLibFont(font, kind))),
+      use: () => (embedded ??= output
+        .embedFont(bytes, { subset: false, features: NO_GLYPH_SUBSTITUTION })
+        .then((font) => pdfLibFont(font, kind))),
     };
   };
 

@@ -33,6 +33,23 @@ export function genericFontFamily(object) {
     ?? "sans";
 }
 
+/** Characters of the standard PDF fonts' encoding (WinAnsi) beyond Latin-1. */
+const WIN_ANSI_EXTRAS = new Set("€‚ƒ„…†‡ˆ‰Š‹ŒŽ‘’“”•–—˜™š›œžŸ");
+
+/**
+ * Whether the standard PDF fonts (Helvetica, Times, Courier) can draw
+ * `text`. They cover Western European languages only: no Cyrillic, Greek,
+ * or Vietnamese.
+ */
+export function fitsStandardFontEncoding(text) {
+  for (const character of String(text ?? "")) {
+    const code = character.codePointAt(0);
+    const printable = (code >= 0x20 && code <= 0x7e) || (code >= 0xa0 && code <= 0xff);
+    if (!printable && !/\s/.test(character) && !WIN_ANSI_EXTRAS.has(character)) return false;
+  }
+  return true;
+}
+
 const CSS_GENERIC_FAMILIES = { sans: "sans-serif", serif: "serif", mono: "monospace" };
 
 /** The CSS generic family to fall back to when a text object's own font is unavailable. */

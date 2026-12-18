@@ -3,9 +3,12 @@
  * rendered its text (embedded font, horizontal scaling).
  */
 
-import { cssGenericFamily } from "../lib/fonts.js";
+import { cssGenericFamily, fitsStandardFontEncoding } from "../lib/fonts.js";
 import { isMultilineTextObject, layoutWrappedText } from "../lib/text-layout.js";
+import { missingFontCharacters } from "./document-fonts.js";
 import { usesMatchedStyle } from "./object-types.js";
+import { substituteFontFamily } from "./preview-fonts.js";
+import { state } from "./state.js";
 
 let measuringContext;
 
@@ -16,12 +19,35 @@ function getMeasuringContext() {
 
 export const horizontalScaleOf = (object) => (Number.isFinite(object.textScaleX) ? object.textScaleX : 1);
 
-/** CSS `font` shorthand for a text object, preferring the PDF's embedded font face. */
+/** Whether the export has to draw this text in another font than the one it asks for. */
+function needsSubstituteFont(object) {
+  if (object.fontRawName) return missingFontCharacters(object, state.fontGlyphs).length > 0;
+  return !fitsStandardFontEncoding(object.text);
+}
+
+/**
+ * CSS `font-family` list for a text object, led by the PDF's embedded font
+ * face. The export draws a text block in a single font, so when the text
+ * needs a letter its font lacks (the PDF's copy of it, or a standard PDF
+ * font faced with non-Western text), the font the export would switch to
+ * leads instead.
+ */
+export function cssFontFamily(object) {
+  const families = [];
+  if (needsSubstituteFont(object)) {
+    const substitute = substituteFontFamily(object);
+    if (substitute) families.push(substitute);
+  }
+  if (object.fontCssFamily) families.push(object.fontCssFamily);
+  families.push(object.fontFamily || "Arial");
+  return `${families.map((family) => `"${family}"`).join(", ")}, ${cssGenericFamily(object)}`;
+}
+
+/** CSS `font` shorthand for a text object. */
 export function canvasFont(object, fontSize) {
-  const embeddedFamily = object.fontCssFamily ? `"${object.fontCssFamily}", ` : "";
   // Embedded faces already contain the bold glyphs; asking for bold would synthesise extra weight.
   const weight = object.usesEmbeddedFont ? 400 : object.fontWeight || 400;
-  return `${object.fontStyle || "normal"} ${weight} ${fontSize}px ${embeddedFamily}"${object.fontFamily || "Arial"}", ${cssGenericFamily(object)}`;
+  return `${object.fontStyle || "normal"} ${weight} ${fontSize}px ${cssFontFamily(object)}`;
 }
 
 /** Width in editor pixels of the widest line of `text` in the object's font. */

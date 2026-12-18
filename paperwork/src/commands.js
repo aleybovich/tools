@@ -105,9 +105,10 @@ export function addTextBox(pageIndex, point) {
   const before = snapshot();
   const object = createTextObject(pageIndex, point);
   const source = findTextStyleSource(state.objects, pageIndex, point);
-  if (source) {
-    copyTextStyle(object, source, state);
-    // Start from a minimal box and let it grow to what this font needs.
+  if (source) copyTextStyle(object, source, state);
+  if (object.matchedTextStyle) {
+    // Text in a font of the PDF is a single line: start from a minimal box and let it grow to what the font needs.
+    // A plain box wraps inside its width instead, so it keeps the default size.
     object.w = 1;
     object.h = 1;
     fitTextBox(object);

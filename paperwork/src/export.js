@@ -5,6 +5,7 @@ import { EDIT_MAP_FILE } from "./constants.js";
 import { createLocalFontLoader } from "./local-fonts.js";
 import { buildEditMap } from "./pdf/edit-map.js";
 import { pdfjsLib } from "./pdf/pdfjs.js";
+import { fallbackFontUrl } from "./preview-fonts.js";
 import { safeFileName } from "./project.js";
 import { state } from "./state.js";
 import { $, downloadBlob } from "./utils/dom.js";
@@ -12,16 +13,9 @@ import { $, downloadBlob } from "./utils/dom.js";
 /** Edit maps from this version on let a flattened export be reopened without OCR. */
 const FIRST_EDIT_MAP_VERSION_WITH_FLATTENED_SUPPORT = 2;
 
-/**
- * Bundled Unicode fonts (Latin incl. Vietnamese, Cyrillic, Greek), used as a
- * last resort for text neither the PDF's fonts nor an installed font can draw.
- */
-const FALLBACK_FONT_FILES = { sans: "NotoSans", serif: "NotoSerif" };
-
-async function loadFallbackFont({ family, bold, italic }) {
-  const style = `${bold ? "Bold" : ""}${italic ? "Italic" : ""}` || "Regular";
-  const file = `${FALLBACK_FONT_FILES[family] ?? FALLBACK_FONT_FILES.sans}-${style}.ttf`;
-  const response = await fetch(new URL(`../vendor/fonts/${file}`, import.meta.url));
+/** The bundled font used as a last resort for text neither the PDF's fonts nor an installed font can draw. */
+async function loadFallbackFont(font) {
+  const response = await fetch(fallbackFontUrl(font));
   if (!response.ok) throw new Error(`Fallback font request failed (${response.status})`);
   return new Uint8Array(await response.arrayBuffer());
 }

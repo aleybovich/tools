@@ -1,8 +1,8 @@
 /** Renders `state.objects` into the overlay layer that sits on top of each page canvas. */
 
-import { cssGenericFamily } from "../../lib/fonts.js";
 import { applyRowCollapse } from "../../lib/row-collapse.js";
 import { isMultilineTextObject } from "../../lib/text-layout.js";
+import { cssFontFamily } from "../canvas-text.js";
 import {
   describeObject,
   isImportedGraphic,
@@ -95,14 +95,13 @@ function objectTooltip(object) {
 
 function applyTextAppearance(element, object, multiline) {
   element.textContent = object.text;
-  const embeddedFamily = object.fontCssFamily ? `"${object.fontCssFamily}", ` : "";
   let lineHeight = "1.2";
   if (multiline) lineHeight = `${Number(object.lineHeight) || object.fontSize * 1.2}px`;
   else if (object.type === "pdfText") lineHeight = "normal";
   Object.assign(element.style, {
     fontSize: `${object.fontSize}px`,
     color: object.color,
-    fontFamily: `${embeddedFamily}"${object.fontFamily || "Arial"}", ${cssGenericFamily(object)}`,
+    fontFamily: cssFontFamily(object),
     fontWeight: object.usesEmbeddedFont ? "400" : String(object.fontWeight || 400),
     fontStyle: object.fontStyle || "normal",
     textAlign: object.align,
