@@ -4,9 +4,10 @@
  * PDF objects.
  */
 
-import { createExportFontResolver, embeddedFontPrograms } from "./export-fonts.js";
+import { createExportFontResolver } from "./export-fonts.js";
 import { clamp, rectangleOverlap } from "./geometry.js";
 import { applyRowCollapse } from "./row-collapse.js";
+import { collectSourceGlyphs, readSourceFonts } from "./source-fonts.js";
 import { isMultilineTextObject, layoutWrappedText, PLAIN_TEXT_LAYOUT } from "./text-layout.js";
 
 /** Resolution of the rasterised page backgrounds, relative to 72 dpi. */
@@ -19,6 +20,14 @@ const BACKGROUND_SCALE = 2;
 const COVERED_AREA_RATIO = 0.05;
 /** Rotations smaller than this (degrees) are treated as upright text. */
 const ROTATION_EPSILON = 0.5;
+/**
+ * A single line that comes out wider than its box (the export font can be
+ * wider than the one the editor measured with) is condensed to fit, but
+ * never below this share of its natural width.
+ */
+const MINIMUM_LINE_CONDENSING = 0.8;
+/** Overshoot of the box width that is not worth condensing for. */
+const LINE_FIT_TOLERANCE = 1.01;
 
 const OPAQUE_TYPES = ["whiteout", "image", "table"];
 const IMPORTED_GRAPHIC_TYPES = ["pdfImage", "pdfGraphic"];
@@ -88,16 +97,12 @@ function textMetrics(object, matched) {
   };
 }
 
-/** Draw one line of text under a transform, optionally clipped and/or invisible. */
-function drawTextLine(pdfPage, PDFLib, line, { matrix, clip, invisible, y, ...textOptions }) {
-  const operators = [PDFLib.pushGraphicsState()];
-  if (clip) {
-    operators.push(PDFLib.rectangle(clip.x, clip.y, clip.width, clip.height), PDFLib.clip(), PDFLib.endPath());
-  }
-  operators.push(PDFLib.concatTransformationMatrix(...matrix));
+/** Draw one line of text under a transform, optionally invisible. */
+function drawTextLine(pdfPage, PDFLib, line, { font, matrix, invisible, y, ...textOptions }) {
+  const operators = [PDFLib.pushGraphicsState(), PDFLib.concatTransformationMatrix(...matrix)];
   if (invisible) operators.push(PDFLib.setTextRenderingMode(PDFLib.TextRenderingMode.Invisible));
   pdfPage.pushOperators(...operators);
-  pdfPage.drawText(line, { x: 0, y, ...textOptions });
+  font.drawText(pdfPage, line, { x: 0, y, ...textOptions });
   pdfPage.pushOperators(PDFLib.popGraphicsState());
 }
 
@@ -134,38 +139,39 @@ async function drawPdfTextObject(pdfPage, object, scale, resolveFont, PDFLib) {
     invisible: Boolean(object.invisible) && !object.modified,
   };
   const firstBaseline = pageHeight - (object.y + metrics.baselineOffset) * scale;
+  const availableWidth = Math.max(1, object.w * scale - padding * 2);
 
-  if (rotated) {
-    // Editor angles are clockwise with y pointing down; PDF angles are counter-clockwise with y up.
-    const angle = -rotation * Math.PI / 180;
-    const cos = Math.cos(angle);
-    const sin = Math.sin(angle);
-    const matrix = [cos * scaleX, sin * scaleX, -sin, cos, object.x * scale, firstBaseline];
-    lines.forEach((line, index) => {
-      if (line) drawTextLine(pdfPage, PDFLib, line, { ...textOptions, matrix, y: -index * lineHeight });
-    });
-    return;
-  }
-
-  // Clip sideways only: the export font can wrap a line later than the editor
-  // did, and overflowing the box is better than silently losing that text.
-  const clipPadding = object.type === "pdfText" ? 4 * scale : 0;
-  const clip = {
-    x: object.x * scale - clipPadding,
-    y: 0,
-    width: object.w * scale + clipPadding * 2,
-    height: pageHeight,
-  };
+  // Nothing is clipped: text overflowing its box is better than text silently
+  // cut off. Lines that cannot be wrapped are condensed to fit instead.
   for (const [index, line] of lines.entries()) {
     if (!line) continue;
-    const measured = font.widthOfTextAtSize(line, fontSize) * scaleX;
+    let lineScaleX = scaleX;
+    let measured = font.widthOfTextAtSize(line, fontSize) * scaleX;
+    if (!wraps && measured > availableWidth * LINE_FIT_TOLERANCE) {
+      const condensing = Math.max(MINIMUM_LINE_CONDENSING, availableWidth / measured);
+      lineScaleX *= condensing;
+      measured *= condensing;
+    }
+
+    if (rotated) {
+      // Editor angles are clockwise with y pointing down; PDF angles are counter-clockwise with y up.
+      const angle = -rotation * Math.PI / 180;
+      const cos = Math.cos(angle);
+      const sin = Math.sin(angle);
+      drawTextLine(pdfPage, PDFLib, line, {
+        ...textOptions,
+        matrix: [cos * lineScaleX, sin * lineScaleX, -sin, cos, object.x * scale, firstBaseline],
+        y: -index * lineHeight,
+      });
+      continue;
+    }
+
     let x = object.x * scale + padding;
     if (object.align === "center") x = object.x * scale + (object.w * scale - measured) / 2;
     if (object.align === "right") x = (object.x + object.w) * scale - measured - padding;
     drawTextLine(pdfPage, PDFLib, line, {
       ...textOptions,
-      clip,
-      matrix: [scaleX, 0, 0, 1, x, 0],
+      matrix: [lineScaleX, 0, 0, 1, x, 0],
       y: firstBaseline - index * lineHeight,
     });
   }
@@ -234,11 +240,10 @@ async function drawPdfTableObject(pdfPage, object, scale, resolveFont, PDFLib) {
       // The first row is the header and is set in bold.
       const style = { fontFamily: "Helvetica", fontWeight: rowIndex === 0 ? 700 : 400 };
       const { font, text } = await resolveFont(style, cellText);
-      pdfPage.drawText(text, {
+      font.drawText(pdfPage, text, {
         x: x + columnIndex * columnWidth + 4 * scale,
         y: y + height - (rowIndex + 1) * rowHeight + (rowHeight - fontSize) / 2 + fontSize * 0.15,
         size: fontSize,
-        font,
         color: PDFLib.rgb(0.08, 0.1, 0.15),
         maxWidth: Math.max(1, columnWidth - 8 * scale),
       });
@@ -317,15 +322,23 @@ async function renderTextFreePage(sourcePage, pdfjsLib, createCanvas) {
   return { canvas, context };
 }
 
-/** Font programs embedded in the source, or none if PDF-lib cannot parse the file. */
-async function loadSourceFontPrograms(sourceBytes, PDFLib) {
+/**
+ * What is needed to keep using the source's fonts: its font dictionaries and
+ * embedded font files, the character codes each font painted, and a copier
+ * that carries a dictionary over into the output.
+ */
+async function loadSourceFonts(sourceBytes, pdfDocumentProxy, output, pdfjsLib, PDFLib) {
   try {
     const source = await PDFLib.PDFDocument.load(sourceBytes, { updateMetadata: false });
-    return embeddedFontPrograms(source, PDFLib);
+    return {
+      sourceFonts: readSourceFonts(source, PDFLib),
+      sourceGlyphs: await collectSourceGlyphs(pdfDocumentProxy, pdfjsLib),
+      copier: PDFLib.PDFObjectCopier.for(source.context, output.context),
+    };
   } catch (error) {
     // PDF.js opens files PDF-lib rejects; export still works, just without the original fonts.
     console.warn("Source fonts cannot be reused for export", error);
-    return new Map();
+    return { sourceFonts: { dictionaries: new Map(), programs: new Map() }, sourceGlyphs: new Map(), copier: null };
   }
 }
 
@@ -338,10 +351,14 @@ async function loadSourceFontPrograms(sourceBytes, PDFLib) {
  *
  * `pages` gives each page's size in editor pixels (`width`, `height`) and PDF
  * points (`pdfWidth`, `pdfHeight`); object coordinates are in editor pixels.
- * `loadFallbackFont(variant)` may supply a Unicode font ("regular" or "bold")
- * for text the source fonts and Helvetica cannot draw. `onWarning` is called
- * with `{ type: "unsupported-characters", characters }` when characters had
- * to be replaced.
+ * Text keeps the source PDF's fonts wherever they have the glyphs. For the
+ * rest, `loadLocalFont({ name, bold, italic })` may supply the installed font
+ * of that name and `loadFallbackFont({ family, bold, italic })` a Unicode
+ * font of the given kind ("sans" or "serif"); both resolve to font file bytes
+ * or null. `onWarning` is called with
+ * `{ type: "substituted-fonts", substitutions: [{ from, to }] }` when text had
+ * to leave its font and `{ type: "unsupported-characters", characters }` when
+ * characters had to be replaced.
  */
 export async function buildSanitizedEditablePdf({
   sourceBytes,
@@ -356,6 +373,7 @@ export async function buildSanitizedEditablePdf({
   producer = "Paperwork PDF Core",
   editMapFilename = "paperwork-edit-map.json",
   createCanvas = () => document.createElement("canvas"),
+  loadLocalFont = null,
   loadFallbackFont = null,
   onProgress = null,
   onWarning = null,
@@ -369,8 +387,10 @@ export async function buildSanitizedEditablePdf({
   output.setProducer(producer);
   const resolveFont = createExportFontResolver({
     output,
-    programs: await loadSourceFontPrograms(sourceBytes, PDFLib),
     PDFLib,
+    fontkit,
+    ...await loadSourceFonts(sourceBytes, pdfDocumentProxy, output, pdfjsLib, PDFLib),
+    loadLocalFont,
     loadFallbackFont,
     onWarning,
   });

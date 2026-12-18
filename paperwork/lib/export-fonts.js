@@ -3,13 +3,28 @@
  *
  * Every piece of text is drawn with the first of these that has glyphs for
  * all of its characters:
- *   1. the font program embedded in the source PDF under the same name,
- *   2. the matching standard Helvetica variant (Latin-1 text only),
- *   3. a bundled Unicode fallback font, when the caller supplies one.
+ *   1. the source PDF's own font, used exactly as the source used it
+ *      (see `source-fonts.js`); this covers every character that already
+ *      occurs in the document in that font;
+ *   2. the font program embedded in the source, addressed by Unicode, which
+ *      can reach further glyphs when the producer kept them;
+ *   3. the font of the same name installed on the user's computer, when the
+ *      caller can supply it; this is the full font the subset was cut from;
+ *   4. the standard PDF font of the same kind (Helvetica, Times, Courier),
+ *      for text those can encode;
+ *   5. a bundled Unicode font of the same kind, weight, and slant.
  * Characters that none of them can draw are replaced, and the caller is told.
+ * The caller is also told whenever text ends up in a different typeface
+ * (4 or 5). The choice is made per text object, so one object never mixes
+ * fonts.
+ *
+ * The fonts returned share one small interface: `name`, `kind`,
+ * `widthOfTextAtSize(text, size)` and `drawText(pdfPage, text, options)`.
+ * Only fonts that end up drawing something are embedded in the output.
  */
 
-import { normalizedFontKey } from "./fonts.js";
+import { cleanPdfFontName, genericFontFamily, normalizedFontKey } from "./fonts.js";
+import { createSourceGlyphFont, decodedFontName, fontIdentityKey } from "./source-fonts.js";
 
 /** Shortest font-name key that may be matched by substring rather than exactly. */
 const MIN_FUZZY_KEY_LENGTH = 5;
@@ -17,47 +32,8 @@ const REPLACEMENT_CHARACTER = "?";
 
 const isBold = (object) => Number(object.fontWeight) >= 600;
 const isItalic = (object) => object.fontStyle === "italic" || object.fontStyle === "oblique";
-
-/** Collect the font programs embedded in a PDF-lib document, keyed by normalised font name. */
-export function embeddedFontPrograms(sourcePdf, PDFLib) {
-  const programs = new Map();
-  const { PDFName, PDFDict, PDFArray, PDFRawStream } = PDFLib;
-  const fontName = PDFName.of("Font");
-  const baseFontName = PDFName.of("BaseFont");
-  const descendantsName = PDFName.of("DescendantFonts");
-  const descriptorName = PDFName.of("FontDescriptor");
-
-  for (const page of sourcePdf.getPages()) {
-    let fonts;
-    try {
-      fonts = page.node.Resources()?.lookupMaybe(fontName, PDFDict);
-    } catch {
-      fonts = null;
-    }
-    if (!fonts) continue;
-    for (const [, reference] of fonts.entries()) {
-      try {
-        const font = sourcePdf.context.lookup(reference, PDFDict);
-        const key = normalizedFontKey(String(font.get(baseFontName) || "").replace(/^\//, ""));
-        if (!key || programs.has(key)) continue;
-        const descendants = font.lookupMaybe(descendantsName, PDFArray);
-        const descriptorOwner = descendants ? descendants.lookup(0, PDFDict) : font;
-        const descriptor = descriptorOwner.lookupMaybe(descriptorName, PDFDict);
-        if (!descriptor) continue;
-        let stream = null;
-        for (const fileKey of ["FontFile2", "FontFile3", "FontFile"]) {
-          stream = descriptor.lookupMaybe(PDFName.of(fileKey), PDFRawStream);
-          if (stream) break;
-        }
-        if (!stream) continue;
-        programs.set(key, new Uint8Array(PDFLib.decodePDFRawStream(stream).decode()));
-      } catch (error) {
-        console.warn("Could not reuse an embedded PDF font", error);
-      }
-    }
-  }
-  return programs;
-}
+/** Whitespace and invisible format characters need no glyph. */
+const needsGlyph = (character) => !/[\s\p{Cf}]/u.test(character);
 
 function findProgramKey(programKeys, requested) {
   if (!requested) return null;
@@ -68,12 +44,100 @@ function findProgramKey(programKeys, requested) {
   )) ?? null;
 }
 
+/** The standard PDF font closest to an object's font. */
 function standardFontName(object, PDFLib) {
   const { StandardFonts } = PDFLib;
-  if (isBold(object) && isItalic(object)) return StandardFonts.HelveticaBoldOblique;
-  if (isBold(object)) return StandardFonts.HelveticaBold;
-  if (isItalic(object)) return StandardFonts.HelveticaOblique;
-  return StandardFonts.Helvetica;
+  const variants = {
+    sans: ["Helvetica", "HelveticaBold", "HelveticaOblique", "HelveticaBoldOblique"],
+    serif: ["TimesRoman", "TimesRomanBold", "TimesRomanItalic", "TimesRomanBoldItalic"],
+    mono: ["Courier", "CourierBold", "CourierOblique", "CourierBoldOblique"],
+  }[genericFontFamily(object)];
+  return StandardFonts[variants[(isBold(object) ? 1 : 0) + (isItalic(object) ? 2 : 0)]];
+}
+
+/**
+ * Whether a glyph of a fontkit font draws anything. TrueType outlines are
+ * checked through the glyph index, without decoding the glyph: decoding a
+ * composite makes fontkit cache its components without their characters,
+ * which later corrupts the text-extraction map PDF-lib writes for the font.
+ */
+function hasOutline(program, glyph) {
+  if (!glyph || glyph.id === 0) return false;
+  const offsets = program.loca?.offsets;
+  if (offsets) return offsets[glyph.id + 1] > offsets[glyph.id];
+  return glyph.path.commands.length > 0;
+}
+
+/**
+ * Whether a font file's character map can be trusted to mean Unicode.
+ * Subsets written by PDF producers often carry only a symbol or legacy map,
+ * where asking for a character returns some unrelated glyph.
+ */
+function hasUnicodeCharacterMap(program) {
+  try {
+    return Boolean(program?.cmap?.tables?.some(({ platformID, encodingID }) => (
+      platformID === 0 || (platformID === 3 && (encodingID === 1 || encodingID === 10))
+    )));
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * Check an embedded font file against what the document shows: in an
+ * identity-encoded font the character code is the glyph number, so the
+ * file's character map must lead to the same glyphs the document painted.
+ */
+function agreesWithPaintedGlyphs(program, glyphs) {
+  const MINIMUM_AGREEMENT = 0.9;
+  let checked = 0;
+  let agreeing = 0;
+  for (const [text, { code }] of glyphs) {
+    if ([...text].length !== 1 || /\s/u.test(text)) continue;
+    checked += 1;
+    try {
+      if (program.glyphForCodePoint(text.codePointAt(0)).id === code) agreeing += 1;
+    } catch {
+      // Counts as a disagreement.
+    }
+  }
+  return checked === 0 || agreeing / checked >= MINIMUM_AGREEMENT;
+}
+
+/** Whether a font's licensing flags allow embedding it in a document at all. */
+function mayBeEmbedded(program) {
+  const RESTRICTED_LICENSE = 0x0002;
+  let flags = 0;
+  try {
+    flags = Number(program?.["OS/2"]?.fsType) || 0;
+  } catch {
+    flags = 0;
+  }
+  // Restricted applies only when it is the sole permission bit set.
+  return (flags & 0x000f) !== RESTRICTED_LICENSE;
+}
+
+/** Remember the answers of a per-character predicate. */
+function memoized(predicate) {
+  const answers = new Map();
+  return (character) => {
+    if (!answers.has(character)) answers.set(character, predicate(character));
+    return answers.get(character);
+  };
+}
+
+const charactersWithout = (supports) => (text) => (
+  [...text].filter((character) => needsGlyph(character) && !supports(character))
+);
+
+/** Wrap a PDF-lib font in the interface shared with source-glyph fonts. */
+function pdfLibFont(font, kind) {
+  return {
+    name: font.name,
+    kind,
+    widthOfTextAtSize: (text, size) => font.widthOfTextAtSize(text, size),
+    drawText: (pdfPage, text, options) => pdfPage.drawText(text, { ...options, font }),
+  };
 }
 
 /**
@@ -81,20 +145,37 @@ function standardFontName(object, PDFLib) {
  *
  * @param {object} options
  * @param {object} options.output PDF-lib document being built
- * @param {Map<string, Uint8Array>} options.programs embedded font programs from the source PDF
  * @param {object} options.PDFLib
- * @param {(variant: "regular" | "bold") => Promise<Uint8Array | null>} [options.loadFallbackFont]
+ * @param {object} options.fontkit
+ * @param {{ dictionaries: Map, programs: Map }} options.sourceFonts from `readSourceFonts`
+ * @param {Map} options.sourceGlyphs from `collectSourceGlyphs`
+ * @param {object} [options.copier] PDF-lib object copier from the source to the output document
+ * @param {(font: { name: string, bold: boolean, italic: boolean }) => Promise<Uint8Array | null>} [options.loadLocalFont]
+ * @param {(font: { family: "sans" | "serif", bold: boolean, italic: boolean }) => Promise<Uint8Array | null>} [options.loadFallbackFont]
  * @param {(warning: object) => void} [options.onWarning]
  */
-export function createExportFontResolver({ output, programs, PDFLib, loadFallbackFont, onWarning }) {
+export function createExportFontResolver({
+  output,
+  PDFLib,
+  fontkit,
+  sourceFonts,
+  sourceGlyphs,
+  copier = null,
+  loadLocalFont = null,
+  loadFallbackFont = null,
+  onWarning = null,
+}) {
+  const { dictionaries, programs } = sourceFonts;
   const programKeys = [...programs.keys()];
-  /** Cache key -> Promise<{ font, supports(text) } | null> */
+  /** Cache key -> Promise<candidate | null>; a candidate is `{ kind, unsupportedCharacters(text), use() }`. */
   const candidates = new Map();
   const replacedCharacters = new Set();
+  /** "from -> to" -> { from, to } */
+  const substitutions = new Map();
 
   const cached = (key, create) => {
     if (!candidates.has(key)) {
-      candidates.set(key, create().catch((error) => {
+      candidates.set(key, Promise.resolve().then(create).catch((error) => {
         console.warn(`Font ${key} is unavailable for export`, error);
         return null;
       }));
@@ -102,51 +183,132 @@ export function createExportFontResolver({ output, programs, PDFLib, loadFallbac
     return candidates.get(key);
   };
 
-  /** A font embedded from a program; it supports exactly the code points in its character map. */
-  const customCandidate = async (bytes, options) => {
-    const font = await output.embedFont(bytes, options);
-    const characterSet = new Set(font.getCharacterSet());
+  /**
+   * A font file. It supports the code points its character map resolves to a
+   * real outline: subset fonts often keep the full map while the glyphs
+   * outside the subset are empty.
+   *
+   * The file is inspected here with fontkit and embedded only once some text
+   * actually uses it, and then whole: PDF-lib can subset it, but its
+   * subsetter silently produces blank glyphs for some fonts, which is far
+   * worse than a larger file.
+   */
+  const customFont = (bytes, kind, isTrustworthy = () => true) => {
+    const program = fontkit.create(bytes);
+    if (kind === "local" && !mayBeEmbedded(program)) return null;
+    if (!isTrustworthy(program)) return null;
+    const characterSet = new Set(program.characterSet);
+    const supports = memoized((character) => {
+      const codePoint = character.codePointAt(0);
+      if (!characterSet.has(codePoint)) return false;
+      try {
+        return hasOutline(program, program.glyphForCodePoint(codePoint));
+      } catch {
+        return false;
+      }
+    });
+    let embedded = null;
     return {
-      font,
-      supportsCharacter: (character) => characterSet.has(character.codePointAt(0)),
+      kind,
+      unsupportedCharacters: charactersWithout(supports),
+      use: () => (embedded ??= output.embedFont(bytes, { subset: false }).then((font) => pdfLibFont(font, kind))),
     };
   };
 
   /** A standard font; it supports whatever its single-byte encoding accepts. */
-  const standardCandidate = async (name) => {
+  const standardFont = async (name) => {
     const font = await output.embedFont(name);
-    return {
-      font,
-      supportsCharacter: (character) => {
-        try {
-          font.encodeText(character);
-          return true;
-        } catch {
-          return false;
-        }
-      },
-    };
+    const supports = memoized((character) => {
+      try {
+        font.encodeText(character);
+        return true;
+      } catch {
+        return false;
+      }
+    });
+    const exportFont = pdfLibFont(font, "standard");
+    return { kind: "standard", unsupportedCharacters: charactersWithout(supports), use: async () => exportFont };
   };
 
+  const sourceFont = (identity) => {
+    const table = sourceGlyphs.get(identity);
+    const entry = dictionaries.get(identity);
+    // Two fonts sharing a name assign their character codes independently; do not guess.
+    if (!copier || !table || table.fontCount !== 1 || !entry?.dictionary || !entry.bytesPerCode) return null;
+    const font = createSourceGlyphFont({
+      output,
+      PDFLib,
+      copier,
+      dictionary: entry.dictionary,
+      bytesPerCode: entry.bytesPerCode,
+      glyphs: table.glyphs,
+      name: cleanPdfFontName(decodedFontName(entry.dictionary, PDFLib)) || identity,
+    });
+    return { kind: "source", unsupportedCharacters: font.unsupportedCharacters, use: async () => font };
+  };
+
+  /** Whether an embedded font file can be addressed by Unicode without risking wrong glyphs. */
+  const isTrustworthyProgram = (program, identity) => {
+    if (!hasUnicodeCharacterMap(program)) return false;
+    const table = sourceGlyphs.get(identity);
+    const isIdentityEncoded = dictionaries.get(identity)?.bytesPerCode === 2;
+    return !table || !isIdentityEncoded || agreesWithPaintedGlyphs(program, table.glyphs);
+  };
+
+  /** The candidates for an object's font, best first; each is only created when it is reached. */
   const candidatesFor = (object) => {
     const list = [];
-    const programKey = findProgramKey(programKeys, normalizedFontKey(object.fontRawName || object.fontFamily || ""));
+    const rawName = object.fontRawName || "";
+    const bold = isBold(object);
+    const italic = isItalic(object);
+    const variant = `${bold ? "bold" : "regular"}${italic ? "-italic" : ""}`;
+
+    const identity = fontIdentityKey(rawName);
+    if (identity) list.push(() => cached(`source:${identity}`, () => sourceFont(identity)));
+
+    const programKey = findProgramKey(programKeys, normalizedFontKey(rawName || object.fontFamily || ""));
     if (programKey) {
-      list.push(cached(`embedded:${programKey}`, () => customCandidate(programs.get(programKey), { subset: false })));
+      list.push(() => cached(`embedded:${programKey}`, () => (
+        customFont(programs.get(programKey), "embedded", (program) => isTrustworthyProgram(program, identity))
+      )));
     }
+
+    const localName = cleanPdfFontName(rawName) || object.fontFamily || "";
+    if (loadLocalFont && localName) {
+      list.push(() => cached(`local:${normalizedFontKey(localName)}:${variant}`, async () => {
+        const bytes = await loadLocalFont({ name: localName, bold, italic });
+        return bytes ? customFont(bytes, "local") : null;
+      }));
+    }
+
     const standardName = standardFontName(object, PDFLib);
-    list.push(cached(`standard:${standardName}`, () => standardCandidate(standardName)));
+    list.push(() => cached(`standard:${standardName}`, () => standardFont(standardName)));
+
     if (loadFallbackFont) {
-      const variant = isBold(object) ? "bold" : "regular";
-      list.push(cached(`fallback:${variant}`, async () => {
-        const bytes = await loadFallbackFont(variant);
-        return bytes ? customCandidate(bytes, { subset: true }) : null;
+      const family = genericFontFamily(object) === "serif" ? "serif" : "sans";
+      list.push(() => cached(`fallback:${family}:${variant}`, async () => {
+        const bytes = await loadFallbackFont({ family, bold, italic });
+        return bytes ? customFont(bytes, "fallback") : null;
       }));
     }
     return list;
   };
 
-  const drawableCharacters = (text) => [...text].filter((character) => !/\s/u.test(character));
+  /**
+   * Note that text set in a font of the source document is being drawn in a
+   * different typeface. The installed copy of the same font does not count.
+   */
+  const reportSubstitution = (object, font) => {
+    if (font.kind === "source" || font.kind === "embedded" || font.kind === "local") return;
+    if (!dictionaries.has(fontIdentityKey(object.fontRawName))) return;
+    const from = cleanPdfFontName(object.fontRawName);
+    const to = font.name;
+    if (normalizedFontKey(from) === normalizedFontKey(to)) return;
+    const key = `${from} -> ${to}`;
+    if (substitutions.has(key)) return;
+    substitutions.set(key, { from, to });
+    onWarning?.({ type: "substituted-fonts", substitutions: [...substitutions.values()] });
+  };
 
   /**
    * Choose a font for `text` in the style of `object`.
@@ -154,27 +316,34 @@ export function createExportFontResolver({ output, programs, PDFLib, loadFallbac
    * characters had to be replaced because no font can draw them.
    */
   return async function resolveFont(object, text) {
-    const characters = drawableCharacters(text);
     let best = null;
-    let bestMissing = Infinity;
-    for (const pending of candidatesFor(object)) {
-      const candidate = await pending;
+    let bestMissing = null;
+    for (const create of candidatesFor(object)) {
+      const candidate = await create();
       if (!candidate) continue;
-      const missing = characters.filter((character) => !candidate.supportsCharacter(character)).length;
-      if (missing === 0) return { font: candidate.font, text };
-      if (missing < bestMissing) {
+      const missing = candidate.unsupportedCharacters(text);
+      if (!missing.length) {
+        const font = await candidate.use();
+        reportSubstitution(object, font);
+        return { font, text };
+      }
+      if (!bestMissing || missing.length < bestMissing.length) {
         best = candidate;
         bestMissing = missing;
       }
     }
     if (!best) throw new Error("No font is available for export");
 
+    const missing = new Set(bestMissing);
+    const replacement = best.unsupportedCharacters(REPLACEMENT_CHARACTER).length ? "" : REPLACEMENT_CHARACTER;
+    const font = await best.use();
     const replaced = [...text].map((character) => {
-      if (/\s/u.test(character) || best.supportsCharacter(character)) return character;
+      if (!missing.has(character)) return character;
       replacedCharacters.add(character);
-      return REPLACEMENT_CHARACTER;
+      return replacement;
     }).join("");
     onWarning?.({ type: "unsupported-characters", characters: [...replacedCharacters] });
-    return { font: best.font, text: replaced };
+    reportSubstitution(object, font);
+    return { font, text: replaced };
   };
 }

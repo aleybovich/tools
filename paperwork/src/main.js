@@ -87,10 +87,15 @@ async function onExport() {
   toast("Building sanitized editable PDF...");
   button.disabled = true;
   try {
-    const { unsupportedCharacters } = await exportPdf();
-    toast(unsupportedCharacters.length
-      ? `Exported, but no font could draw: ${unsupportedCharacters.slice(0, 12).join(" ")} (shown as ?)`
-      : "Sanitized editable PDF exported");
+    const { unsupportedCharacters, substitutedFonts } = await exportPdf();
+    if (unsupportedCharacters.length) {
+      toast(`Exported, but no font could draw: ${unsupportedCharacters.slice(0, 12).join(" ")} (shown as ?)`);
+    } else if (substitutedFonts.length) {
+      const list = substitutedFonts.slice(0, 3).map(({ from, to }) => `${from} → ${to}`).join("; ");
+      toast(`Exported. Some edited text needed letters its PDF font does not contain: ${list}`);
+    } else {
+      toast("Sanitized editable PDF exported");
+    }
   } catch (error) {
     console.error(error);
     toast(error?.message || "Export failed");

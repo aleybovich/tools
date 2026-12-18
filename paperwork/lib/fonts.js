@@ -9,3 +9,26 @@ export function cleanPdfFontName(rawName) {
 export function normalizedFontKey(name) {
   return cleanPdfFontName(name).replace(/[^a-z0-9]/gi, "").toLowerCase();
 }
+
+const MONOSPACE_NAMES = /mono|courier|consol|menlo|typewriter|fixed/i;
+const SANS_NAMES = /sans|arial|helvetica|verdana|tahoma|calibri|segoe|roboto|gothic|grotesk|inter\b/i;
+const SERIF_NAMES = /serif|times|roman|georgia|garamond|cambria|palatino|minion|bookman|charter|century|baskerville|didot|caslon/i;
+
+function classifyFontName(name) {
+  if (!name) return null;
+  if (MONOSPACE_NAMES.test(name)) return "mono";
+  if (SANS_NAMES.test(name)) return "sans";
+  if (SERIF_NAMES.test(name)) return "serif";
+  return null;
+}
+
+/**
+ * Classify a text object's font as "serif", "sans", or "mono" so a substitute
+ * at least has the same character. The PDF font name decides; the CSS family
+ * (which reflects the PDF's own serif/monospace flags) is the tie-breaker.
+ */
+export function genericFontFamily(object) {
+  return classifyFontName(cleanPdfFontName(object?.fontRawName))
+    ?? classifyFontName(object?.fontFamily)
+    ?? "sans";
+}

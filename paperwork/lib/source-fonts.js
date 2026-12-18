@@ -1,0 +1,341 @@
+/**
+ * Reusing the source PDF's own fonts, exactly as the source used them.
+ *
+ * Most PDFs embed only a subset of each font, and frequently without a usable
+ * Unicode character map, so "embed the font program again and ask it for the
+ * glyph of this character" fails for anything not produced by a few specific
+ * tools. The source document itself, however, shows which character code
+ * paints which character in each font. This module records that from PDF.js
+ * (`collectSourceGlyphs`), finds the matching font dictionaries with PDF-lib
+ * (`readSourceFonts`), and draws text by copying a dictionary into the output
+ * unchanged and emitting the original character codes
+ * (`createSourceGlyphFont`).
+ *
+ * That reproduces the original glyphs for any font type and encoding. It can
+ * only draw characters that already occur somewhere in the document in that
+ * font; anything else is left to the other fonts in `export-fonts.js`.
+ */
+
+import { normalizedFontKey } from "./fonts.js";
+
+/** Advance, in 1/1000 em, for a space in a font that never painted one. */
+const DEFAULT_SPACE_ADVANCE = 260;
+/** How deep to follow form XObjects when looking for font resources. */
+const MAX_RESOURCE_DEPTH = 8;
+
+/**
+ * Key identifying one font of a document. Unlike `normalizedFontKey` it keeps
+ * the subset tag, because two subsets of the same font assign their character
+ * codes independently.
+ */
+export const fontIdentityKey = (name) => String(name || "").replace(/[^a-z0-9+]/gi, "").toLowerCase();
+
+const isWhitespace = (character) => /\s/u.test(character);
+
+/**
+ * Record, for every font in the document, which character code paints which
+ * text. Returns `Map<fontIdentityKey, { glyphs, fontCount }>` where `glyphs`
+ * maps a string (usually one character, more for ligatures) to
+ * `{ code, width }` and `fontCount` is how many distinct fonts share the name.
+ */
+export async function collectSourceGlyphs(pdfDocumentProxy, pdfjsLib) {
+  const { OPS } = pdfjsLib;
+  const pushOperations = new Set([OPS.save, OPS.paintFormXObjectBegin, OPS.beginGroup]);
+  const popOperations = new Set([OPS.restore, OPS.paintFormXObjectEnd, OPS.endGroup]);
+  const tables = new Map();
+  /** PDF.js font id -> table, or null when the font's name is unknown. */
+  const tableByFontId = new Map();
+
+  const tableFor = (page, fontId) => {
+    if (!tableByFontId.has(fontId)) {
+      let name = "";
+      try {
+        name = page.commonObjs.get(fontId)?.name || "";
+      } catch {
+        name = "";
+      }
+      const key = fontIdentityKey(name);
+      let table = null;
+      if (key) {
+        table = tables.get(key) ?? { glyphs: new Map(), fontCount: 0 };
+        table.fontCount += 1;
+        tables.set(key, table);
+      }
+      tableByFontId.set(fontId, table);
+    }
+    return tableByFontId.get(fontId);
+  };
+
+  const addGlyph = (table, glyph) => {
+    const { unicode, originalCharCode: code, width } = glyph;
+    if (typeof unicode !== "string" || !unicode || !Number.isInteger(code) || code < 0) return;
+    const entry = { code, width: Number.isFinite(width) ? width : 0 };
+    // Extracted text is normalised, so index the glyph under those spellings too.
+    for (const spelling of [unicode, unicode.normalize("NFC"), unicode.normalize("NFKC")]) {
+      if (spelling && !table.glyphs.has(spelling)) table.glyphs.set(spelling, entry);
+    }
+  };
+
+  for (let pageNumber = 1; pageNumber <= pdfDocumentProxy.numPages; pageNumber += 1) {
+    const page = await pdfDocumentProxy.getPage(pageNumber);
+    const operatorList = await page.getOperatorList();
+    // The current font is part of the graphics state, so it is saved and restored with it.
+    const stack = [];
+    let table = null;
+    for (let index = 0; index < operatorList.fnArray.length; index += 1) {
+      const operation = operatorList.fnArray[index];
+      const args = operatorList.argsArray[index];
+      if (pushOperations.has(operation)) {
+        stack.push(table);
+      } else if (popOperations.has(operation)) {
+        if (stack.length) table = stack.pop();
+      } else if (operation === OPS.setFont) {
+        table = tableFor(page, args?.[0]);
+      } else if (operation === OPS.showText && table) {
+        for (const glyph of args?.[0] || []) {
+          if (glyph && typeof glyph === "object") addGlyph(table, glyph);
+        }
+      }
+    }
+  }
+  return tables;
+}
+
+/** Yield every font dictionary reachable from the pages' resources, once each. */
+function* fontDictionaries(sourcePdf, PDFLib) {
+  const { PDFName, PDFDict } = PDFLib;
+  const fontName = PDFName.of("Font");
+  const xObjectName = PDFName.of("XObject");
+  const resourcesName = PDFName.of("Resources");
+  const seenResources = new Set();
+  const seenFonts = new Set();
+
+  function* visit(resources, depth) {
+    if (!resources || seenResources.has(resources) || depth > MAX_RESOURCE_DEPTH) return;
+    seenResources.add(resources);
+
+    const entriesOf = (name) => {
+      try {
+        return resources.lookupMaybe(name, PDFDict)?.entries() ?? [];
+      } catch {
+        return [];
+      }
+    };
+    for (const [, value] of entriesOf(fontName)) {
+      const font = sourcePdf.context.lookup(value);
+      if (!(font instanceof PDFDict) || seenFonts.has(font)) continue;
+      seenFonts.add(font);
+      yield font;
+    }
+    for (const [, value] of entriesOf(xObjectName)) {
+      const dictionary = sourcePdf.context.lookup(value)?.dict;
+      if (!(dictionary instanceof PDFDict)) continue;
+      let nested = null;
+      try {
+        nested = dictionary.lookupMaybe(resourcesName, PDFDict);
+      } catch {
+        nested = null;
+      }
+      yield* visit(nested, depth + 1);
+    }
+  }
+
+  for (const page of sourcePdf.getPages()) {
+    let resources = null;
+    try {
+      resources = page.node.Resources();
+    } catch {
+      resources = null;
+    }
+    yield* visit(resources, 0);
+  }
+}
+
+const decodedName = (name) => (name?.decodeText ? name.decodeText() : String(name || "").replace(/^\//, ""));
+
+/** The `BaseFont` name of a font dictionary, e.g. "ABCDEF+TimesNewRomanPSMT". */
+export const decodedFontName = (font, PDFLib) => decodedName(font.get(PDFLib.PDFName.of("BaseFont")));
+
+/**
+ * How many bytes one character code takes in this font's content-stream
+ * strings, or 0 for fonts whose strings this module does not write (Type 3,
+ * and composite fonts with anything but the horizontal identity encoding).
+ */
+function bytesPerCharacterCode(font, PDFLib) {
+  const { PDFName } = PDFLib;
+  const subtype = font.get(PDFName.of("Subtype"));
+  if (subtype === PDFName.of("Type3")) return 0;
+  if (subtype !== PDFName.of("Type0")) return 1;
+  return font.get(PDFName.of("Encoding")) === PDFName.of("Identity-H") ? 2 : 0;
+}
+
+/** The embedded font file of a font dictionary, if it has one. */
+function fontProgram(descriptor, PDFLib) {
+  const { PDFName, PDFRawStream } = PDFLib;
+  for (const fileKey of ["FontFile2", "FontFile3", "FontFile"]) {
+    const stream = descriptor.lookupMaybe(PDFName.of(fileKey), PDFRawStream);
+    if (stream) return new Uint8Array(PDFLib.decodePDFRawStream(stream).decode());
+  }
+  return null;
+}
+
+/**
+ * Describe the fonts of a PDF-lib document.
+ *
+ * `dictionaries` maps a `fontIdentityKey` to `{ dictionary, bytesPerCode }`;
+ * `dictionary` is null when several different fonts share that name, since
+ * their character codes cannot be told apart. `programs` maps a
+ * `normalizedFontKey` to the bytes of an embedded font file.
+ */
+export function readSourceFonts(sourcePdf, PDFLib) {
+  const { PDFName, PDFDict, PDFArray } = PDFLib;
+  const dictionaries = new Map();
+  const programs = new Map();
+
+  for (const font of fontDictionaries(sourcePdf, PDFLib)) {
+    try {
+      const descendants = font.lookupMaybe(PDFName.of("DescendantFonts"), PDFArray);
+      const descriptorOwner = descendants ? descendants.lookup(0, PDFDict) : font;
+      const descriptor = descriptorOwner.lookupMaybe(PDFName.of("FontDescriptor"), PDFDict);
+      const names = [font.get(PDFName.of("BaseFont")), descriptor?.get(PDFName.of("FontName"))]
+        .map(decodedName)
+        .filter(Boolean);
+
+      const entry = { dictionary: font, bytesPerCode: bytesPerCharacterCode(font, PDFLib) };
+      for (const key of new Set(names.map(fontIdentityKey))) {
+        const existing = dictionaries.get(key);
+        if (existing && existing.dictionary !== font) existing.dictionary = null;
+        else if (!existing) dictionaries.set(key, entry);
+      }
+
+      const programKey = normalizedFontKey(names[0]);
+      if (descriptor && programKey && !programs.has(programKey)) {
+        const bytes = fontProgram(descriptor, PDFLib);
+        if (bytes) programs.set(programKey, bytes);
+      }
+    } catch (error) {
+      console.warn("Could not read a font of the source PDF", error);
+    }
+  }
+  return { dictionaries, programs };
+}
+
+/**
+ * A font that draws with a font dictionary copied from the source PDF.
+ *
+ * @param {object} options
+ * @param {object} options.output PDF-lib document being built
+ * @param {object} options.PDFLib
+ * @param {object} options.copier PDF-lib object copier from the source to the output document
+ * @param {object} options.dictionary the font dictionary in the source document
+ * @param {number} options.bytesPerCode 1 for simple fonts, 2 for identity-encoded composite fonts
+ * @param {Map<string, { code: number, width: number }>} options.glyphs
+ * @param {string} options.name
+ */
+export function createSourceGlyphFont({ output, PDFLib, copier, dictionary, bytesPerCode, glyphs, name }) {
+  const keyLengths = [...new Set([...glyphs.keys()].map((key) => key.length))].sort((first, second) => second - first);
+  const maximumCode = 256 ** bytesPerCode;
+  const spaceAdvance = glyphs.get(" ")?.width || DEFAULT_SPACE_ADVANCE;
+  /** The copied dictionary; created on first use so unused fonts are not carried over. */
+  let reference = null;
+  const fontKeyByPage = new WeakMap();
+  const opacityKeysByPage = new WeakMap();
+
+  /**
+   * Split text into glyphs, longest match first. Whitespace without a glyph
+   * becomes a gap (`null`); `onMissing` is called for anything else that
+   * cannot be drawn.
+   */
+  const layout = (text, onMissing) => {
+    const runs = [];
+    for (let index = 0; index < text.length;) {
+      let length = 0;
+      for (const candidate of keyLengths) {
+        const glyph = glyphs.get(text.slice(index, index + candidate));
+        if (glyph && glyph.code < maximumCode) {
+          runs.push(glyph);
+          length = candidate;
+          break;
+        }
+      }
+      if (length) {
+        index += length;
+        continue;
+      }
+      const character = String.fromCodePoint(text.codePointAt(index));
+      if (isWhitespace(character)) runs.push(null);
+      else onMissing?.(character);
+      index += character.length;
+    }
+    return runs;
+  };
+
+  const fontKeyFor = (pdfPage) => {
+    if (!fontKeyByPage.has(pdfPage)) {
+      reference ??= output.context.register(copier.copy(dictionary));
+      fontKeyByPage.set(pdfPage, pdfPage.node.newFontDictionary("SourceFont", reference));
+    }
+    return fontKeyByPage.get(pdfPage);
+  };
+
+  const opacityKeyFor = (pdfPage, opacity) => {
+    if (!opacityKeysByPage.has(pdfPage)) opacityKeysByPage.set(pdfPage, new Map());
+    const keys = opacityKeysByPage.get(pdfPage);
+    if (!keys.has(opacity)) {
+      const state = output.context.obj({ Type: "ExtGState", ca: opacity, CA: opacity });
+      keys.set(opacity, pdfPage.node.newExtGState("GS", state));
+    }
+    return keys.get(opacity);
+  };
+
+  return {
+    name,
+    kind: "source",
+
+    /** Characters of `text` this font has no glyph for. */
+    unsupportedCharacters(text) {
+      const missing = [];
+      layout(text, (character) => missing.push(character));
+      return missing;
+    },
+
+    widthOfTextAtSize(text, size) {
+      const units = layout(text).reduce((sum, glyph) => sum + (glyph ? glyph.width : spaceAdvance), 0);
+      return units * size / 1000;
+    },
+
+    /** Draw one line of text with its baseline starting at (`x`, `y`). */
+    drawText(pdfPage, text, { x = 0, y = 0, size, color, opacity = 1 }) {
+      const { PDFHexString, PDFNumber, PDFOperator, PDFOperatorNames } = PDFLib;
+      // One array for the TJ operator: strings of character codes, and numbers for gaps.
+      const pieces = [];
+      let codes = "";
+      const flush = () => {
+        if (codes) pieces.push(PDFHexString.of(codes));
+        codes = "";
+      };
+      for (const glyph of layout(text)) {
+        if (glyph) {
+          codes += glyph.code.toString(16).padStart(bytesPerCode * 2, "0");
+        } else {
+          flush();
+          pieces.push(PDFNumber.of(-spaceAdvance));
+        }
+      }
+      flush();
+      if (!pieces.length) return;
+
+      const operators = [];
+      if (opacity < 1) operators.push(PDFLib.setGraphicsState(opacityKeyFor(pdfPage, opacity)));
+      operators.push(
+        PDFLib.beginText(),
+        PDFLib.setFillingColor(color),
+        PDFLib.setFontAndSize(fontKeyFor(pdfPage), size),
+        PDFLib.moveText(x, y),
+        PDFOperator.of(PDFOperatorNames.ShowTextAdjusted, [output.context.obj(pieces)]),
+        PDFLib.endText(),
+      );
+      pdfPage.pushOperators(...operators);
+    },
+  };
+}

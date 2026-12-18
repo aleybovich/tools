@@ -44,7 +44,7 @@ Export does not patch the original PDF. It builds a new one, page by page:
 2. Edits that affect the background (removed table rows, moved or deleted
    images and shapes) are painted onto that bitmap.
 3. The text, added images, covers, and tables are drawn on top as native PDF
-   objects, reusing the source's embedded fonts where they cover the text.
+   objects, in the source's own fonts (see below).
 
 So deleted or covered text is really gone from the file rather than hidden
 under a rectangle. The cost is that everything that is not text becomes a
@@ -53,6 +53,37 @@ under a rectangle. The cost is that everything that is not text becomes a
 An "edit map" (JSON) is attached to the exported PDF so Paperwork can reopen
 it with paragraphs and styles intact. A `.paperwork` project file stores the
 original PDF plus all objects, for continuing later without exporting.
+
+## Fonts
+
+Text keeps the font it has in the source PDF. The exporter copies each font
+of the source into the output unchanged and writes text with the same
+character codes the source used, so untouched text comes out glyph for glyph
+as it went in, whatever the font format or encoding. This works the same for
+Cyrillic, Vietnamese, or any other script the PDF already contains.
+
+The catch is on the PDF side: a PDF normally embeds only the letters it
+actually uses. Edited text stays in the original font as long as it only
+needs letters that occur somewhere in the document in that font. When you
+type a letter the document never used in that font, the exporter looks for
+it, per text block, in this order:
+
+1. the embedded font file itself, if the PDF embedded the complete font;
+2. the font of the same name installed on your computer. This needs a
+   Chromium browser (Chrome, Edge) and a one-time permission prompt, shown on
+   the first export that contains edited text. It is the same typeface, so
+   the result is seamless;
+3. a standard PDF font of the same kind (Helvetica, Times, Courier), for
+   plain Western text;
+4. a bundled Noto Sans or Noto Serif in the matching weight and slant.
+
+Cases 3 and 4 change the typeface of that text block, and the status message
+after export says which font was replaced by which. Substitute fonts are
+embedded whole, so an export that needs them grows by roughly 0.1-1 MB per
+font.
+
+A new text box starts in Helvetica. To make it match the document, select
+some existing text, use "Copy style", then "Apply style" on the new box.
 
 ## Layout
 
@@ -67,8 +98,8 @@ src/ui/                  rendering, pointer handling, panels, dialogs
 src/project*.js          .paperwork files (validated on load)
 src/export.js            glue between the editor and lib/
 lib/                     framework-free core: paragraph grouping, text
-                         layout, and the PDF exporter (no DOM globals except
-                         a canvas factory, which is injectable)
+                         layout, font reuse, and the PDF exporter (no DOM
+                         globals except a canvas factory, which is injectable)
 tests/                   unit tests for the pure modules (node --test)
 vendor/                  PDF.js, pdf-lib, fontkit, Noto Sans (unmodified)
 ```
@@ -87,11 +118,24 @@ Coordinates of objects are in "editor pixels": PDF points × `RENDER_SCALE`
 | `vendor/pdf.min.mjs`, `vendor/pdf.worker.min.mjs` | pdfjs-dist 6.2.108 |
 | `vendor/pdf-lib.min.js` | pdf-lib 1.17.1 |
 | `vendor/fontkit.umd.min.js` | @pdf-lib/fontkit 1.1.1 |
-| `vendor/fonts/NotoSans-*.ttf` | Noto Sans (SIL OFL 1.1, see `OFL.txt`) |
+| `vendor/fonts/NotoSans-*.ttf`, `NotoSerif-*.ttf` | Noto Sans / Noto Serif (SIL OFL 1.1, see `OFL.txt`), subsetted |
 
-These are byte-identical to the published packages. To upgrade, replace the
-files; the app relies on PDF.js's `recordOperations`, `recordImages`, and
-`operationsFilter` render options, so check those still exist.
+The libraries are byte-identical to the published packages. To upgrade,
+replace the files; the app relies on PDF.js's `recordOperations`,
+`recordImages`, and `operationsFilter` render options, so check those still
+exist.
+
+The Noto fonts are cut down to Latin (including Vietnamese), Cyrillic, Greek,
+punctuation, and common symbols, about 250 KB each, and are only downloaded
+when an export needs one. They were produced from the files in
+[notofonts.github.io](https://github.com/notofonts/notofonts.github.io) with:
+
+```bash
+pyftsubset NotoSans-Regular.ttf --output-file=vendor/fonts/NotoSans-Regular.ttf --layout-features='*' --notdef-outline --name-IDs='*' --no-hinting --unicodes="U+0020-007E,U+00A0-024F,U+0259,U+02B0-02FF,U+0300-036F,U+0370-03FF,U+0400-052F,U+1E00-1EFF,U+2000-206F,U+2070-209F,U+20A0-20BF,U+2100-214F,U+2150-218F,U+2190-21FF,U+2200-22FF,U+25A0-25FF,U+2600-2610,U+2713-2718,U+FB00-FB06,U+FFFD"
+```
+
+To support another script in the fallback, add its range and re-run this for
+each of the eight files.
 
 ## Known limitations
 
@@ -104,10 +148,17 @@ files; the app relies on PDF.js's `recordOperations`, `recordImages`, and
 - **Text partly under a cover is dropped whole.** If an opaque object overlaps
   more than 5% of a text object, that text is omitted from the export.
 - **Password-protected PDFs are not supported.**
-- **Fonts.** Edited text reuses the source's embedded font when it contains
-  the needed glyphs, then falls back to Helvetica, then to Noto Sans. There is
-  no italic fallback, and scripts Noto Sans lacks (CJK, Arabic, ...) are
-  replaced with `?` and reported after export.
+- **New letters can change the font of a text block.** See "Fonts" above:
+  letters the PDF's font subset lacks come from the installed font (Chromium
+  only) or a Noto substitute. The editor preview shows such letters in a
+  browser fallback font, which may differ slightly from the export.
+- **Letter spacing is evened out.** Text is redrawn with the font's natural
+  spacing, scaled to the original line width, so hand-kerned or justified
+  lines can shift by a fraction of a point.
+- **Scripts outside the bundled fallback** (CJK, Arabic, Hebrew, Indic, ...)
+  can only be typed if the PDF's font or an installed font has the letters;
+  otherwise they are replaced with `?` and reported. Right-to-left and
+  complex-script shaping are not supported.
 - **Some PDFs render incompletely** because PDF.js's optional CMap, standard
   font, and image-decoder (JBIG2, JPEG 2000) assets are not bundled.
 - The page preview is rendered at a fixed resolution, so it looks soft on
