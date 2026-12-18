@@ -1,5 +1,6 @@
 /** Renders `state.objects` into the overlay layer that sits on top of each page canvas. */
 
+import { cssGenericFamily } from "../../lib/fonts.js";
 import { applyRowCollapse } from "../../lib/row-collapse.js";
 import { isMultilineTextObject } from "../../lib/text-layout.js";
 import {
@@ -101,7 +102,7 @@ function applyTextAppearance(element, object, multiline) {
   Object.assign(element.style, {
     fontSize: `${object.fontSize}px`,
     color: object.color,
-    fontFamily: `${embeddedFamily}"${object.fontFamily || "Arial"}", sans-serif`,
+    fontFamily: `${embeddedFamily}"${object.fontFamily || "Arial"}", ${cssGenericFamily(object)}`,
     fontWeight: object.usesEmbeddedFont ? "400" : String(object.fontWeight || 400),
     fontStyle: object.fontStyle || "normal",
     textAlign: object.align,

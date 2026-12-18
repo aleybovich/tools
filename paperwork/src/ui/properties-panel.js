@@ -13,6 +13,7 @@ import {
   deleteObject,
   editTable,
   removeDetectedRow,
+  setObjectFont,
   updateObject,
 } from "../commands.js";
 import {
@@ -24,6 +25,7 @@ import {
   RENDER_SCALE,
   TEXT_ALIGNMENTS,
 } from "../constants.js";
+import { currentFontId, missingFontCharacters, STANDARD_FONTS } from "../document-fonts.js";
 import { describeObject, isImportedObject, isTextObject, usesMatchedStyle } from "../object-types.js";
 import { selectedObject, state } from "../state.js";
 import { getDetectedTableGeometry } from "../table-rows.js";
@@ -174,6 +176,54 @@ function createField(field, object) {
   return el("div", { className: "field" }, el("label", {}, field.label, control));
 }
 
+const fontIdOf = (object) => currentFontId(object, state.fonts);
+
+/** A font that is neither in the open PDF nor standard, e.g. from a style pasted out of another document. */
+function foreignFontId(object) {
+  const id = fontIdOf(object);
+  const known = state.fonts.some((font) => font.id === id) || STANDARD_FONTS.some((font) => font.id === id);
+  return known ? null : id;
+}
+
+/** Font picker: the fonts found in the open PDF, most used first, then the standard ones. */
+function createFontField(object) {
+  const option = (font) => el("option", { value: font.id }, font.label);
+  const groups = [];
+  const foreign = foreignFontId(object);
+  if (foreign) groups.push(el("option", { value: foreign }, object.fontDisplayName || foreign));
+  if (state.fonts.length) groups.push(el("optgroup", { label: "In this PDF" }, state.fonts.map(option)));
+  groups.push(el("optgroup", { label: "Standard" }, STANDARD_FONTS.map(option)));
+
+  const select = bind(el("select", {}, groups), fontIdOf);
+  select.value = fontIdOf(object);
+  select.addEventListener("change", () => {
+    const target = selectedObject();
+    if (target) setObjectFont(target, select.value);
+  });
+  return el("div", { className: "field" }, el("label", {}, "Font", select));
+}
+
+/** Most letters to spell out in the missing-glyphs note. */
+const MAX_LISTED_CHARACTERS = 12;
+
+function missingGlyphsMessage(object) {
+  const missing = missingFontCharacters(object, state.fontGlyphs);
+  if (!missing.length) return "";
+  const listed = missing.slice(0, MAX_LISTED_CHARACTERS).join(" ");
+  const more = missing.length > MAX_LISTED_CHARACTERS ? " ..." : "";
+  return `This PDF's copy of the font has no ${listed}${more}. On export, this text is drawn with the font `
+    + "installed on your computer if there is one (Chrome or Edge), otherwise with a similar font.";
+}
+
+/** Warning shown under the font picker while the text needs letters its PDF font lacks. */
+function createMissingGlyphsNote(object) {
+  const node = el("p", { className: "helper warning" }, missingGlyphsMessage(object));
+  node.hidden = !node.textContent;
+  bind(node, missingGlyphsMessage, "textContent");
+  bind(node, (target) => !missingGlyphsMessage(target), "hidden");
+  return node;
+}
+
 function button(label, onClick, { className = "btn", wide = false } = {}) {
   const node = el("button", { type: "button", className: wide ? `${className} wide` : className }, label);
   node.addEventListener("click", onClick);
@@ -229,6 +279,8 @@ function textSection(object) {
 
   const nodes = [
     createField(FIELDS.text, object),
+    createFontField(object),
+    createMissingGlyphsNote(object),
     el(
       "div",
       { className: `property-grid text-control-grid${showsOpacity ? " has-opacity" : ""}` },
@@ -253,8 +305,7 @@ function textSection(object) {
     nodes.push(bind(helper(matchedFontSummary(object)), matchedFontSummary, "textContent"));
   } else if (object.matchedTextStyle) {
     nodes.push(helper(
-      "Using a copied PDF text style. The exact embedded font is reused while it is available "
-      + "in the opened PDF; otherwise the named fallback family is used.",
+      "Set in a font of the PDF. The font is reused exactly for every letter the PDF already contains in it.",
     ));
   }
   return nodes;
@@ -357,6 +408,8 @@ function panelSignature(object, hasDetectedRow) {
     Boolean(object.invisible),
     Boolean(object.matchedTextStyle),
     hasDetectedRow,
+    isTextObject(object) ? foreignFontId(object) ?? "" : "",
+    state.fonts.length,
   ].join("|");
 }
 

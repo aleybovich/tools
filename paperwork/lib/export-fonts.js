@@ -273,6 +273,11 @@ export function createExportFontResolver({
       )));
     }
 
+    const standardName = standardFontName(object, PDFLib);
+    const standard = () => cached(`standard:${standardName}`, () => standardFont(standardName));
+    // Text that is not in a font of the document asks for a standard font; take that at its word.
+    if (!rawName) list.push(standard);
+
     const localName = cleanPdfFontName(rawName) || object.fontFamily || "";
     if (loadLocalFont && localName) {
       list.push(() => cached(`local:${normalizedFontKey(localName)}:${variant}`, async () => {
@@ -280,9 +285,7 @@ export function createExportFontResolver({
         return bytes ? customFont(bytes, "local") : null;
       }));
     }
-
-    const standardName = standardFontName(object, PDFLib);
-    list.push(() => cached(`standard:${standardName}`, () => standardFont(standardName)));
+    if (rawName) list.push(standard);
 
     if (loadFallbackFont) {
       const family = genericFontFamily(object) === "serif" ? "serif" : "sans";
@@ -312,24 +315,30 @@ export function createExportFontResolver({
 
   /**
    * Choose a font for `text` in the style of `object`.
-   * Returns `{ font, text }`; `text` differs from the input only when some
-   * characters had to be replaced because no font can draw them.
+   * Returns `{ font, text }`. `text` is the input, or its composed form when
+   * the font only has the letters that way (text typed as a base letter plus
+   * a combining accent), with characters no font can draw replaced.
    */
   return async function resolveFont(object, text) {
+    const spellings = [...new Set([text, text.normalize("NFC")])];
     let best = null;
     let bestMissing = null;
+    let bestText = text;
     for (const create of candidatesFor(object)) {
       const candidate = await create();
       if (!candidate) continue;
-      const missing = candidate.unsupportedCharacters(text);
-      if (!missing.length) {
-        const font = await candidate.use();
-        reportSubstitution(object, font);
-        return { font, text };
-      }
-      if (!bestMissing || missing.length < bestMissing.length) {
-        best = candidate;
-        bestMissing = missing;
+      for (const spelling of spellings) {
+        const missing = candidate.unsupportedCharacters(spelling);
+        if (!missing.length) {
+          const font = await candidate.use();
+          reportSubstitution(object, font);
+          return { font, text: spelling };
+        }
+        if (!bestMissing || missing.length < bestMissing.length) {
+          best = candidate;
+          bestMissing = missing;
+          bestText = spelling;
+        }
       }
     }
     if (!best) throw new Error("No font is available for export");
@@ -337,7 +346,7 @@ export function createExportFontResolver({
     const missing = new Set(bestMissing);
     const replacement = best.unsupportedCharacters(REPLACEMENT_CHARACTER).length ? "" : REPLACEMENT_CHARACTER;
     const font = await best.use();
-    const replaced = [...text].map((character) => {
+    const replaced = [...bestText].map((character) => {
       if (!missing.has(character)) return character;
       replacedCharacters.add(character);
       return replacement;

@@ -1,5 +1,7 @@
 /** Opening a PDF: render its pages and detect the editable objects on them. */
 
+import { collectSourceGlyphs } from "../../lib/source-fonts.js";
+import { collectDocumentFonts } from "../document-fonts.js";
 import { RENDER_SCALE } from "../constants.js";
 import { notify, state } from "../state.js";
 import { $ } from "../utils/dom.js";
@@ -101,6 +103,16 @@ async function openDocument(bytes) {
   }
 }
 
+/** The glyphs each font of the document has; only used to warn about missing letters, so failure is harmless. */
+async function readFontGlyphs(pdfDoc) {
+  try {
+    return await collectSourceGlyphs(pdfDoc, pdfjsLib);
+  } catch (error) {
+    console.warn("Could not read the document's font glyphs", error);
+    return new Map();
+  }
+}
+
 /**
  * Open a PDF from its bytes and make it the current document.
  *
@@ -130,6 +142,12 @@ export async function loadPdf(bytes, name) {
       objects.push(...pageObjects);
     }
 
+    const fontGlyphs = await readFontGlyphs(pdfDoc);
+    if (loadId !== latestLoad) {
+      await pdfDoc.destroy();
+      return null;
+    }
+
     const previousDoc = state.pdfDoc;
     Object.assign(state, {
       pdfBytes,
@@ -137,6 +155,8 @@ export async function loadPdf(bytes, name) {
       pages,
       objects,
       fontFaces,
+      fonts: collectDocumentFonts(objects),
+      fontGlyphs,
       embeddedEditMap: editMap,
       selected: null,
       history: [],

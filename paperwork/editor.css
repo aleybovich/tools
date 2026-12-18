@@ -343,6 +343,8 @@ button { cursor: pointer; }
 .table-actions { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; margin-top: 4px; }
 .text-style-actions { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; margin: -4px 0 4px; }
 .helper { margin: 8px 0 12px; color: var(--muted); font-size: 12px; }
+.helper.warning { margin-top: -6px; padding: 8px 10px; color: #7a4b00; background: #fff6e0; border-radius: 8px; }
+.helper[hidden] { display: none; }
 .secure-note { margin-top: 22px; padding: 10px; color: #4f5e84; font-size: 12px; background: #f3f6ff; border-radius: 8px; }
 
 .status {

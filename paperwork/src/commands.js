@@ -4,9 +4,13 @@
  */
 
 import { clamp } from "../lib/geometry.js";
+import { PLAIN_TEXT_LAYOUT } from "../lib/text-layout.js";
+import { layoutTextLines } from "./canvas-text.js";
+import { applyFontChoice, copyTextStyle, findTextStyleSource } from "./document-fonts.js";
 import { commit, snapshot } from "./history.js";
+import { createTextObject } from "./object-factory.js";
 import { isImportedObject, isRotatedText } from "./object-types.js";
-import { state } from "./state.js";
+import { notify, state } from "./state.js";
 import { collapseDetectedRow } from "./table-rows.js";
 import { applyTextStyle, parseTextStyleDescriptor } from "./text-style.js";
 import { fitTextBox } from "./ui/text-preview.js";
@@ -76,6 +80,44 @@ export function removeDetectedRow(object) {
   if (!collapseDetectedRow(object)) return false;
   commit(before);
   return true;
+}
+
+/**
+ * Set a text object in another font: one of the document's or a standard one
+ * (see `document-fonts.js`). Returns false when the font id is unknown.
+ */
+export function setObjectFont(object, fontId) {
+  return updateObject(object, () => {
+    // A plain text box wraps to its width. Keep that once it is drawn in a document font.
+    const wrapsNow = object.type === "text" && !object.matchedTextStyle
+      && layoutTextLines(object, Math.max(1, object.w - PLAIN_TEXT_LAYOUT.paddingX * 2)).length > 1;
+    if (!applyFontChoice(object, fontId, state)) return false;
+    if (wrapsNow && object.matchedTextStyle) object.multiline = true;
+    return true;
+  });
+}
+
+/**
+ * Add a text box at `point`, looking like the text around it: the nearest
+ * text on the page, or failing that the body text. Returns the new object.
+ */
+export function addTextBox(pageIndex, point) {
+  const before = snapshot();
+  const object = createTextObject(pageIndex, point);
+  const source = findTextStyleSource(state.objects, pageIndex, point);
+  if (source) {
+    copyTextStyle(object, source, state);
+    // Start from a minimal box and let it grow to what this font needs.
+    object.w = 1;
+    object.h = 1;
+    fitTextBox(object);
+  }
+  Object.assign(object, clampPositionToPage(object, state.pages[pageIndex]));
+  state.objects.push(object);
+  state.selected = object.id;
+  commit(before);
+  notify({ selection: true });
+  return object;
 }
 
 /** Parse a pasted style string and apply it. Throws when the string is not a valid style. */

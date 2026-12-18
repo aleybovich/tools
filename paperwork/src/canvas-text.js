@@ -3,6 +3,7 @@
  * rendered its text (embedded font, horizontal scaling).
  */
 
+import { cssGenericFamily } from "../lib/fonts.js";
 import { isMultilineTextObject, layoutWrappedText } from "../lib/text-layout.js";
 import { usesMatchedStyle } from "./object-types.js";
 
@@ -20,7 +21,7 @@ export function canvasFont(object, fontSize) {
   const embeddedFamily = object.fontCssFamily ? `"${object.fontCssFamily}", ` : "";
   // Embedded faces already contain the bold glyphs; asking for bold would synthesise extra weight.
   const weight = object.usesEmbeddedFont ? 400 : object.fontWeight || 400;
-  return `${object.fontStyle || "normal"} ${weight} ${fontSize}px ${embeddedFamily}"${object.fontFamily || "Arial"}", sans-serif`;
+  return `${object.fontStyle || "normal"} ${weight} ${fontSize}px ${embeddedFamily}"${object.fontFamily || "Arial"}", ${cssGenericFamily(object)}`;
 }
 
 /** Width in editor pixels of the widest line of `text` in the object's font. */

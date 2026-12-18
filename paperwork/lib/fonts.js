@@ -32,3 +32,8 @@ export function genericFontFamily(object) {
     ?? classifyFontName(object?.fontFamily)
     ?? "sans";
 }
+
+const CSS_GENERIC_FAMILIES = { sans: "sans-serif", serif: "serif", mono: "monospace" };
+
+/** The CSS generic family to fall back to when a text object's own font is unavailable. */
+export const cssGenericFamily = (object) => CSS_GENERIC_FAMILIES[genericFontFamily(object)];

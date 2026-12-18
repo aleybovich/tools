@@ -82,8 +82,15 @@ after export says which font was replaced by which. Substitute fonts are
 embedded whole, so an export that needs them grows by roughly 0.1-1 MB per
 font.
 
-A new text box starts in Helvetica. To make it match the document, select
-some existing text, use "Copy style", then "Apply style" on the new box.
+A new text box takes the font, size, and colour of the text around it: text
+on the same line if there is any, otherwise the nearest text, and far from
+any text the body text of the page. The Font list in the properties panel
+changes the font of any text, existing or added. It offers the fonts found in
+the PDF, most used first, plus Helvetica, Times, and Courier. Bold and italic
+are separate fonts in a PDF, so they appear as separate entries. When the
+text needs a letter the PDF's copy of the chosen font does not contain, a
+note under the list names the letters, since that block will fall back as
+described above.
 
 ## Layout
 
@@ -93,6 +100,7 @@ src/main.js              entry point: wires state changes to the views
 src/state.js             the single state object and its change bus
 src/history.js           undo/redo over snapshots
 src/commands.js          every mutation of an object goes through here
+src/document-fonts.js    fonts of the open PDF: the Font list, style of new text
 src/pdf/                 loading and detection (text, images, vectors, scans)
 src/ui/                  rendering, pointer handling, panels, dialogs
 src/project*.js          .paperwork files (validated on load)

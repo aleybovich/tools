@@ -23,6 +23,10 @@ export const state = {
   future: [],
   /** Raw PDF font name -> CSS family PDF.js registered for it. */
   fontFaces: {},
+  /** Profiles of the fonts found in the PDF, most used first (see `document-fonts.js`). */
+  fonts: [],
+  /** Which characters each font of the PDF has glyphs for (see `collectSourceGlyphs`). */
+  fontGlyphs: new Map(),
   /** Edit map attached to a PDF previously exported by Paperwork. */
   embeddedEditMap: null,
 };

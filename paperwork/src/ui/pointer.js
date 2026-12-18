@@ -1,9 +1,9 @@
 /** Pointer interaction on the pages: placing, selecting, moving, and resizing objects. */
 
 import { clamp } from "../../lib/geometry.js";
-import { clampPositionToPage, markImportedObjectModified } from "../commands.js";
+import { addTextBox, clampPositionToPage, markImportedObjectModified } from "../commands.js";
 import { pushHistory, snapshot } from "../history.js";
-import { createTextObject, createWhiteoutObject } from "../object-factory.js";
+import { createWhiteoutObject } from "../object-factory.js";
 import { isTextObject } from "../object-types.js";
 import { findObject, notify, select, state } from "../state.js";
 import { $ } from "../utils/dom.js";
@@ -43,18 +43,22 @@ function onLayerDown(event, layer) {
   }
 
   const pageIndex = Number(layer.dataset.page);
-  const page = state.pages[pageIndex];
   const point = pointInLayer(event, layer);
-  const before = snapshot();
-  const object = state.tool === "text" ? createTextObject(pageIndex, point) : createWhiteoutObject(pageIndex, point);
-  Object.assign(object, clampPositionToPage(object, page));
+  if (state.tool === "text") {
+    const object = addTextBox(pageIndex, point);
+    setTool("select");
+    startTextEdit(object.id);
+    return;
+  }
 
+  const before = snapshot();
+  const object = createWhiteoutObject(pageIndex, point);
+  Object.assign(object, clampPositionToPage(object, state.pages[pageIndex]));
   state.objects.push(object);
   state.selected = object.id;
   pushHistory(before);
   notify({ objects: true, selection: true });
   setTool("select");
-  if (object.type === "text") startTextEdit(object.id);
 }
 
 function onDragMove(event) {
