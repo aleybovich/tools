@@ -79,8 +79,11 @@ async function openPdfFile(file) {
   if (refuseWhileExporting()) return;
   toast("Opening PDF...");
   try {
-    const bytes = new Uint8Array(await file.arrayBuffer());
-    const loaded = await whileOpening(() => loadPdf(bytes, file.name.replace(/\.pdf$/i, "")));
+    // Reading the file is part of opening: an export started meanwhile would lose its document.
+    const loaded = await whileOpening(async () => {
+      const bytes = new Uint8Array(await file.arrayBuffer());
+      return loadPdf(bytes, file.name.replace(/\.pdf$/i, ""));
+    });
     if (!loaded) return;
     const rasterNote = loaded.flattenedRegionCount
       ? ` (${loaded.flattenedRegionCount} recovered from flattened page pixels)`

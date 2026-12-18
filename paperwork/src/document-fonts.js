@@ -32,6 +32,7 @@ const DOCUMENT_FONT_FIELDS = [
   "fontDescent",
   "baselineOffset",
   "textScaleX",
+  "letterSpacing",
   "textOpacity",
   "matchedTextStyle",
   "multiline",
@@ -119,6 +120,7 @@ function applyDocumentFont(object, font, fontFaces) {
     baselineOffset: object.fontSize * font.baseline,
     textScaleX: font.scaleX,
   });
+  delete object.letterSpacing;
   if (object.type === "text") {
     object.matchedTextStyle = true;
     if (!Number.isFinite(object.textOpacity)) object.textOpacity = 1;
@@ -142,6 +144,7 @@ function applyStandardFont(object, font) {
     fontStyle: "normal",
     textScaleX: 1,
   });
+  delete object.letterSpacing;
 }
 
 /**
@@ -299,6 +302,7 @@ export function copyTextStyle(target, source, { fonts, fontFaces }) {
     const baseline = Number.isFinite(source.baselineOffset) && source.fontSize > 0 ? source.baselineOffset / source.fontSize : 0.9;
     target.baselineOffset = target.fontSize * baseline;
     target.textScaleX = 1;
+    delete target.letterSpacing;
     target.matchedTextStyle = true;
   } else if (source.fontFamily) {
     target.fontFamily = source.fontFamily;

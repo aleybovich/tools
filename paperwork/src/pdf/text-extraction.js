@@ -13,10 +13,19 @@ import { pdfjsLib } from "./pdfjs.js";
 /** PDF text rendering modes that paint nothing (3: invisible, 7: clip only). */
 const INVISIBLE_RENDERING_MODES = new Set([3, 7]);
 
+/** Letter spacing below this fraction of the font size is taken for none. */
+const MINIMUM_LETTER_SPACING = 0.01;
+
 /**
  * Replay a page's operator list and return every painted glyph with the fill
- * colour and visibility in effect when it was shown. Colour and rendering
- * mode are part of the graphics state, so they are saved and restored with it.
+ * colour and visibility in effect when it was shown. Colour, rendering mode,
+ * font size, and character spacing are part of the graphics state, so they
+ * are saved and restored with it.
+ *
+ * `gap` is the extra space between a letter and the letter before it, as a
+ * fraction of the font size: the character spacing plus whatever the text
+ * operator moves between the two. It is null where that is not known or not
+ * letter spacing: at the start of a run and next to a space.
  */
 function collectPaintedCharacters(operatorList) {
   const OPS = pdfjsLib.OPS;
@@ -24,7 +33,7 @@ function collectPaintedCharacters(operatorList) {
   const popOperations = new Set([OPS.restore, OPS.paintFormXObjectEnd, OPS.endGroup]);
   const characters = [];
   const stack = [];
-  let graphics = { fillColor: "#000000", invisible: false };
+  let graphics = { fillColor: "#000000", invisible: false, fontSize: 0, characterSpacing: 0 };
 
   for (let index = 0; index < operatorList.fnArray.length; index += 1) {
     const operation = operatorList.fnArray[index];
@@ -41,12 +50,30 @@ function collectPaintedCharacters(operatorList) {
       graphics.fillColor = operatorCmyk(args) || graphics.fillColor;
     } else if (operation === OPS.setTextRenderingMode) {
       graphics.invisible = INVISIBLE_RENDERING_MODES.has(args?.[0]);
+    } else if (operation === OPS.setFont) {
+      graphics.fontSize = Math.abs(Number(args?.[1])) || 0;
+    } else if (operation === OPS.setCharSpacing) {
+      graphics.characterSpacing = Number(args?.[0]) || 0;
     } else if (operation === OPS.showText) {
+      const spacing = graphics.fontSize > 0 ? graphics.characterSpacing / graphics.fontSize : 0;
+      let previousWasLetter = false;
+      let moved = 0;
       for (const glyph of args?.[0] || []) {
-        if (typeof glyph === "number") continue;
-        for (const character of glyph?.unicode || "") {
-          characters.push({ character, color: graphics.fillColor, invisible: graphics.invisible });
+        if (typeof glyph === "number") {
+          // A number moves the following text back by that many thousandths of the font size.
+          moved -= glyph / 1000;
+          continue;
         }
+        const unicode = glyph?.unicode || "";
+        const isLetter = !glyph?.isSpace && Boolean(unicode.trim());
+        let gap = previousWasLetter && isLetter ? spacing + moved : null;
+        // One entry per UTF-16 unit, so that entries line up with the text items' strings.
+        for (const character of unicode.split("")) {
+          characters.push({ character, color: graphics.fillColor, invisible: graphics.invisible, gap });
+          gap = null;
+        }
+        previousWasLetter = isLetter;
+        moved = 0;
       }
     }
   }
@@ -54,9 +81,22 @@ function collectPaintedCharacters(operatorList) {
 }
 
 /**
+ * The letter spacing of a run of painted characters, as a fraction of the
+ * font size, or 0. It takes most pairs of letters to agree: kerning moves a
+ * few pairs, letter spacing moves nearly all of them by the same amount.
+ */
+function letterSpacingOf(painted) {
+  const letters = painted.filter(({ character }) => character.trim()).length;
+  const gaps = painted.map(({ gap }) => gap).filter(Number.isFinite).sort((first, second) => first - second);
+  if (gaps.length < 3 || gaps.length < letters / 2) return 0;
+  const median = gaps[Math.floor(gaps.length / 2)];
+  return Math.abs(median) >= MINIMUM_LETTER_SPACING ? median : 0;
+}
+
+/**
  * Find how each text item was painted by matching the item strings against
- * the page's glyph stream. Returns one `{ color, invisible }` per item, or
- * null where the item could not be located.
+ * the page's glyph stream. Returns one `{ color, invisible, letterSpacing }`
+ * per item, or null where the item could not be located.
  */
 async function getTextPaintStyles(page, items) {
   const characters = collectPaintedCharacters(await page.getOperatorList());
@@ -73,6 +113,7 @@ async function getTextPaintStyles(page, items) {
     styles[itemIndex] = {
       color: [...counts.entries()].sort((first, second) => second[1] - first[1])[0]?.[0] || null,
       invisible: painted.every((character) => character.invisible),
+      letterSpacing: letterSpacingOf(painted),
     };
     cursor = start + item.str.length;
   });
@@ -215,6 +256,8 @@ export async function extractPageText(page, viewport, pageIndex, canvas, fontFac
     };
     // Text painted invisibly (typically an OCR layer over a scan) stays invisible unless edited.
     if (paintStyles[itemIndex]?.invisible) object.invisible = true;
+    // Letter spacing is kept for the export; the editor shows it as wider letters (`textScaleX`).
+    if (paintStyles[itemIndex]?.letterSpacing) object.letterSpacing = paintStyles[itemIndex].letterSpacing;
     // The calibration compares upright boxes, so it cannot judge rotated text.
     const calibratable = !object.invisible && !isRotatedText(object);
     object.textOpacity = calibratable ? calibrateTextOpacity(canvas, object) : 1;

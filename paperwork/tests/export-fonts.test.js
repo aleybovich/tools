@@ -137,3 +137,19 @@ test("word spacing is written as gaps after the spaces, in every kind of font", 
   // 2pt at size 10 is 200 thousandths; TJ numbers are written negated.
   assert.deepEqual(shown, ["<> -200 <> -200 <>", "<> -150 <>", "<>"]);
 });
+
+test("letter spacing is set for one line of text and set back after it", async () => {
+  const { output, resolveFont } = await resolverWith();
+  const page = output.addPage([300, 100]);
+  for (const text of ["SPACED OUT", "РАЗРЯДКА"]) {
+    const { font } = await resolveFont({ type: "text", fontFamily: "Helvetica" }, text);
+    font.drawText(page, text, { x: 10, y: 50, size: 10, color: PDFLib.rgb(0, 0, 0), characterSpacing: 1.2 });
+  }
+  const { font } = await resolveFont({ type: "text", fontFamily: "Helvetica" }, "plain");
+  font.drawText(page, "plain", { x: 10, y: 20, size: 10, color: PDFLib.rgb(0, 0, 0) });
+
+  const saved = await PDFLib.PDFDocument.load(await output.save({ useObjectStreams: false }));
+  const content = streamContents(saved).find((text) => text.includes(" TJ"));
+  const operators = [...content.matchAll(/([\d.]+) Tc|(TJ)/g)].map(([, spacing, shown]) => shown || `Tc ${spacing}`);
+  assert.deepEqual(operators, ["Tc 1.2", "TJ", "Tc 0", "Tc 1.2", "TJ", "Tc 0", "TJ"]);
+});

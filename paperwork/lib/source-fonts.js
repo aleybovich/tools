@@ -379,9 +379,10 @@ export function createSourceGlyphFont({ output, PDFLib, copier, dictionary, byte
 
     /**
      * Draw one line of text with its baseline starting at (`x`, `y`).
-     * `wordSpacing` widens every space by that many points.
+     * `wordSpacing` widens every space by that many points, and
+     * `characterSpacing` is added after every character.
      */
-    drawText(pdfPage, text, { x = 0, y = 0, size, color, opacity = 1, wordSpacing = 0 }) {
+    drawText(pdfPage, text, { x = 0, y = 0, size, color, opacity = 1, wordSpacing = 0, characterSpacing = 0 }) {
       const { PDFHexString } = PDFLib;
       const wordGap = wordGapUnits(wordSpacing, size);
       const pieces = [];
@@ -412,7 +413,7 @@ export function createSourceGlyphFont({ output, PDFLib, copier, dictionary, byte
         }
       });
       flush();
-      paintText(pdfPage, { fontKey: fontKeyFor(pdfPage), pieces, x, y, size, color, opacity });
+      paintText(pdfPage, { fontKey: fontKeyFor(pdfPage), pieces, x, y, size, color, opacity, characterSpacing });
     },
   };
 }

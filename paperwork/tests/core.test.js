@@ -86,6 +86,20 @@ test("adjacent prose lines are merged into one paragraph", () => {
   assert.equal(label.text, "Total");
 });
 
+test("a paragraph is letter-spaced only when all of its lines are", () => {
+  const spaced = groupTextObjectsIntoParagraphs([
+    textRun("This is the first line of a paragraph", 100, { letterSpacing: 0.1 }),
+    textRun("and this is the second line of it", 114, { letterSpacing: 0.1 }),
+  ]);
+  assert.ok(Math.abs(spaced[0].letterSpacing - 0.1) < 1e-9);
+  const mixed = groupTextObjectsIntoParagraphs([
+    textRun("This is the first line of a paragraph", 100, { letterSpacing: 0.1 }),
+    textRun("and this is the second line of it", 114),
+  ]);
+  assert.equal(mixed.length, 1);
+  assert.equal(mixed[0].letterSpacing, undefined);
+});
+
 test("lines in different typography or in table rows stay separate", () => {
   const differentColor = groupTextObjectsIntoParagraphs([
     textRun("This is the first line of a paragraph", 100),

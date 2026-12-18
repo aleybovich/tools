@@ -77,6 +77,7 @@ export function applyTextStyle(object, style, fontFaces) {
   object.color = style.color;
   object.align = style.align;
   object.textScaleX = style.scaleX;
+  delete object.letterSpacing;
   object.textOpacity = style.opacity;
   object.fontAscent = style.ascent;
   object.fontDescent = style.descent;

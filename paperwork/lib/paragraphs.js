@@ -112,8 +112,14 @@ function mergeParagraphObjects(objects, lineHeight) {
     sum + (Number(object[key]) || fallback) * String(object.text || "").length
   ), 0) / totalCharacters;
 
+  // Letter spacing is a property of the whole paragraph or of none of it.
+  const letterSpacing = objects.every((object) => Number(object.letterSpacing))
+    ? weighted("letterSpacing", 0)
+    : undefined;
+
   return {
     ...first,
+    letterSpacing,
     x: left,
     y: top,
     w: right - left,

@@ -150,6 +150,9 @@ function memoized(predicate) {
   };
 }
 
+/** Width of a space in a font file that has none, in thousandths of the font size. */
+const MISSING_SPACE_ADVANCE = 250;
+
 const charactersWithout = (supports) => (text) => (
   [...text].filter((character) => needsGlyph(character) && !supports(character))
 );
@@ -161,7 +164,8 @@ const charactersWithout = (supports) => (text) => (
  * PDF-lib cannot draw the ones the font lacks: a standard font throws on a
  * thin or narrow no-break space, a font file draws its "missing" box. Such
  * spaces become ordinary spaces and invisible characters are left out;
- * `hasCharacter` tells which characters the font has.
+ * `hasCharacter` tells which characters the font has. A font file without
+ * even an ordinary space gets a gap of `MISSING_SPACE_ADVANCE` instead.
  */
 function pdfLibFont(font, kind, hasCharacter, paintText) {
   const hasSpace = hasCharacter(" ");
@@ -174,35 +178,45 @@ function pdfLibFont(font, kind, hasCharacter, paintText) {
     let result = "";
     for (const character of text) {
       if (needsGlyph(character) || hasCharacter(character)) result += character;
-      else if (hasSpace && /\s/u.test(character)) result += " ";
+      else if (/\s/u.test(character)) result += " ";
     }
     return result;
   };
   return {
     name: font.name,
     kind,
-    widthOfTextAtSize: (text, size) => font.widthOfTextAtSize(drawable(text), size),
+    widthOfTextAtSize(text, size) {
+      const line = drawable(text);
+      if (hasSpace) return font.widthOfTextAtSize(line, size);
+      const words = line.split(" ");
+      const gaps = (words.length - 1) * MISSING_SPACE_ADVANCE * size / 1000;
+      return words.reduce((sum, word) => sum + (word ? font.widthOfTextAtSize(word, size) : 0), gaps);
+    },
     /**
      * Draw one line of text with its baseline starting at (`x`, `y`).
-     * `wordSpacing` widens every space by that many points.
+     * `wordSpacing` widens every space by that many points, and
+     * `characterSpacing` is added after every character.
      */
-    drawText(pdfPage, text, { x = 0, y = 0, size, color, opacity = 1, wordSpacing = 0 }) {
+    drawText(pdfPage, text, { x = 0, y = 0, size, color, opacity = 1, wordSpacing = 0, characterSpacing = 0 }) {
       const line = drawable(text);
       if (!line) return;
       const wordGap = wordGapUnits(wordSpacing, size);
       const pieces = [];
-      if (wordGap) {
-        // Each word goes out with the space after it, followed by the extra gap.
+      if (wordGap || !hasSpace) {
+        // Each word goes out with the space after it (or a gap in its place), followed by the extra gap.
         const words = line.split(" ");
         words.forEach((word, index) => {
           const last = index === words.length - 1;
-          if (word || !last) pieces.push(font.encodeText(last ? word : `${word} `));
-          if (!last) pieces.push(wordGap);
+          const shown = last || !hasSpace ? word : `${word} `;
+          if (shown) pieces.push(font.encodeText(shown));
+          if (last) return;
+          const gap = wordGap + (hasSpace ? 0 : MISSING_SPACE_ADVANCE);
+          if (gap) pieces.push(gap);
         });
       } else {
         pieces.push(font.encodeText(line));
       }
-      paintText(pdfPage, { fontKey: fontKeyFor(pdfPage), pieces, x, y, size, color, opacity });
+      paintText(pdfPage, { fontKey: fontKeyFor(pdfPage), pieces, x, y, size, color, opacity, characterSpacing });
     },
   };
 }

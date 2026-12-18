@@ -194,6 +194,11 @@ export function collapseDetectedRow(object) {
     if (centerY < geometry.cutBottom || centerY > geometry.tableBottom + 4) continue;
     candidate.y -= rowHeight;
     if (Number.isFinite(candidate.sourceY)) candidate.sourceY -= rowHeight;
+    // The lines of a paragraph carry their own source positions.
+    for (const line of candidate.paragraphLines || []) {
+      if (Number.isFinite(line.y)) line.y -= rowHeight;
+      if (Number.isFinite(line.baseline)) line.baseline -= rowHeight;
+    }
   }
 
   state.objects.push({

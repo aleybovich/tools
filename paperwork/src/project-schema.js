@@ -69,6 +69,7 @@ const FIELD_VALIDATORS = {
   fontAscent: finiteNumber,
   fontDescent: finiteNumber,
   textScaleX: finiteNumber,
+  letterSpacing: finiteNumber,
   textOpacity: finiteNumber,
   textRotation: finiteNumber,
   lineHeight: finiteNumber,

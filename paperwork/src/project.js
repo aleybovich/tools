@@ -28,6 +28,7 @@ const APPEARANCE_KEYS = [
   "fontAscent",
   "fontDescent",
   "textScaleX",
+  "letterSpacing",
   "textOpacity",
   "align",
 ];

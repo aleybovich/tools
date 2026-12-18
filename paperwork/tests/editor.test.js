@@ -4,6 +4,8 @@ import { test } from "node:test";
 import { FONT_SIZE_MAX, TEXT_STYLE_PREFIX } from "../src/constants.js";
 import { cloneData, sameData } from "../src/history.js";
 import { sanitizeProjectObject, sanitizeProjectObjects } from "../src/project-schema.js";
+import { state } from "../src/state.js";
+import { collapseDetectedRow } from "../src/table-rows.js";
 import { applyTextStyle, parseTextStyleDescriptor, textStyleDescriptor } from "../src/text-style.js";
 import { base64ToBytes, bytesToBase64 } from "../src/utils/bytes.js";
 
@@ -142,4 +144,37 @@ test("duplicate ids are replaced and non-arrays yield no objects", () => {
   assert.equal(first.id, "same");
   assert.notEqual(second.id, "same");
   assert.deepEqual(sanitizeProjectObjects({ length: 1 }, 1), []);
+});
+
+test("removing a table row moves the paragraphs below it, lines included", () => {
+  const cell = (id, text, x, y) => ({
+    id, type: "pdfText", page: 0, text, x, y, w: 120, h: 12, sourceX: x, sourceY: y, sourceW: 120, sourceH: 12,
+  });
+  const paragraph = {
+    ...cell("note", "A note in two lines", 40, 160),
+    h: 26,
+    sourceH: 26,
+    paragraphLines: [
+      { text: "A note in", x: 40, y: 160, w: 60, h: 12, baseline: 170 },
+      { text: "two lines", x: 40, y: 174, w: 60, h: 12, baseline: 184 },
+    ],
+  };
+  state.pages = [{ width: 600, height: 800 }];
+  state.objects = [
+    cell("a1", "One", 40, 100), cell("b1", "1", 300, 100),
+    cell("a2", "Two", 40, 120), cell("b2", "2", 300, 120),
+    cell("a3", "Three", 40, 140), cell("b3", "3", 300, 140),
+    paragraph, cell("b4", "4", 300, 167),
+  ];
+  try {
+    assert.equal(collapseDetectedRow(state.objects[0]), true);
+    const moved = state.objects.find((object) => object.id === "note");
+    assert.equal(moved.y, 140);
+    assert.equal(moved.sourceY, 140);
+    assert.deepEqual(moved.paragraphLines.map((line) => [line.y, line.baseline]), [[140, 150], [154, 164]]);
+    assert.equal(moved.modified, undefined);
+  } finally {
+    state.pages = [];
+    state.objects = [];
+  }
 });

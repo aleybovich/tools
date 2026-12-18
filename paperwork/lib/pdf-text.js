@@ -7,10 +7,11 @@
 /**
  * Create the painter for one output document.
  *
- * `paintText(pdfPage, { fontKey, pieces, x, y, size, color, opacity })` draws
- * `pieces` with the baseline starting at (`x`, `y`). A piece is a PDF string
- * of character codes, or a number: extra advance before the next piece, in
- * thousandths of the font size.
+ * `paintText(pdfPage, { fontKey, pieces, x, y, size, color, opacity,
+ * characterSpacing })` draws `pieces` with the baseline starting at (`x`,
+ * `y`). A piece is a PDF string of character codes, or a number: extra
+ * advance before the next piece, in thousandths of the font size.
+ * `characterSpacing` is added after every character, in points.
  */
 export function createTextPainter(output, PDFLib) {
   const opacityKeysByPage = new WeakMap();
@@ -25,7 +26,7 @@ export function createTextPainter(output, PDFLib) {
     return keys.get(opacity);
   };
 
-  return function paintText(pdfPage, { fontKey, pieces, x = 0, y = 0, size, color, opacity = 1 }) {
+  return function paintText(pdfPage, { fontKey, pieces, x = 0, y = 0, size, color, opacity = 1, characterSpacing = 0 }) {
     if (!pieces.length) return;
     const { PDFNumber, PDFOperator, PDFOperatorNames } = PDFLib;
     // TJ numbers are subtracted from the position, so an advance is written negated.
@@ -37,9 +38,12 @@ export function createTextPainter(output, PDFLib) {
       PDFLib.setFillingColor(color),
       PDFLib.setFontAndSize(fontKey, size),
       PDFLib.moveText(x, y),
-      PDFOperator.of(PDFOperatorNames.ShowTextAdjusted, [output.context.obj(operands)]),
-      PDFLib.endText(),
     );
+    // Character spacing outlives the text object, so it is set back afterwards.
+    if (characterSpacing) operators.push(PDFLib.setCharacterSpacing(characterSpacing));
+    operators.push(PDFOperator.of(PDFOperatorNames.ShowTextAdjusted, [output.context.obj(operands)]));
+    if (characterSpacing) operators.push(PDFLib.setCharacterSpacing(0));
+    operators.push(PDFLib.endText());
     pdfPage.pushOperators(...operators);
   };
 }

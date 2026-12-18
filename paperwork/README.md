@@ -178,6 +178,16 @@ each of the eight files.
   justified one) gets the difference between its words, a narrower one is
   condensed slightly. Individual letters of hand-kerned or justified lines
   can shift by a fraction of a point.
+- **Letter-spaced text is only approximated in the editor.** Uniform letter
+  spacing (an expanded heading, say) is detected and exported as letter
+  spacing, but the editor shows such text with wider letters instead. Text
+  spaced so far apart that PDF.js reads every letter as a word of its own
+  (roughly a tenth of the font size and up) arrives as separate letters and
+  loses the wider gaps between its words.
+- **Removing a table row relies on the table's rules.** Where they are not
+  recognised (tables printed from a browser, tables without rules) the row
+  is guessed from the spacing of the text and can come out too tall or too
+  short, in particular next to rows of a different height.
 - **Scripts outside the bundled fallback** (CJK, Arabic, Hebrew, Indic, ...)
   can only be typed if the PDF's font or an installed font has the letters;
   otherwise they are replaced with `?` and reported. Right-to-left and

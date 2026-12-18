@@ -33,6 +33,9 @@ const MINIMUM_LINE_SCALE = 0.5;
 const MAXIMUM_LINE_SCALE = 2;
 /** Most extra space, as a multiple of the font size, a word gap takes on before the letters are stretched. */
 const MAXIMUM_EXTRA_WORD_GAP = 1.5;
+/** Limits of the letter spacing taken over from the source, as a multiple of the font size. */
+const MINIMUM_LETTER_SPACING = -0.2;
+const MAXIMUM_LETTER_SPACING = 2;
 /** Line pitch of wrapped table-cell text, as a multiple of the font size. */
 const TABLE_LINE_HEIGHT = 1.16;
 
@@ -146,7 +149,19 @@ function lineTargets(object, lines, { multiline, scaleX, measureEditorText }) {
 }
 
 /**
- * Fit a line of natural width `naturalWidth` (points) to `wantedWidth`.
+ * Letter spacing the text has in the source, in points per character at
+ * `fontSize`. Detection records it per object, as a fraction of the font
+ * size; it only means something together with the object's `textScaleX`.
+ */
+function characterSpacingOf(object, fontSize) {
+  const letterSpacing = Number(object.letterSpacing);
+  if (!Number.isFinite(letterSpacing)) return 0;
+  return clamp(letterSpacing, MINIMUM_LETTER_SPACING, MAXIMUM_LETTER_SPACING) * fontSize;
+}
+
+/**
+ * Fit a line of natural width `naturalWidth` (points, with any letter
+ * spacing already in it) to `wantedWidth`.
  * A line that has to grow does so between its words first, like the
  * justified line it most likely was; stretching the letters instead would
  * visibly fatten them. Only a line without spaces, a line that has to
@@ -191,6 +206,7 @@ async function drawPdfTextObject(pdfPage, object, scale, resolveFont, PDFLib, me
     );
   }
   const targets = matched ? lineTargets(object, lines, { multiline, scaleX, measureEditorText }) : [];
+  const characterSpacing = matched ? characterSpacingOf(object, fontSize) : 0;
 
   const textOptions = {
     size: fontSize,
@@ -207,8 +223,14 @@ async function drawPdfTextObject(pdfPage, object, scale, resolveFont, PDFLib, me
   // cut off. Lines that cannot be wrapped are condensed to fit instead.
   for (const [index, line] of lines.entries()) {
     if (!line) continue;
-    const naturalWidth = font.widthOfTextAtSize(line, fontSize);
+    const fontWidth = font.widthOfTextAtSize(line, fontSize);
     const target = targets[index];
+    // Letter spacing is only applied where the line is fitted to a width:
+    // `textScaleX` alone already has the spacing in it, as wider letters.
+    // The spacing after the last letter is not part of a line's width.
+    const spreadWidth = fontWidth + characterSpacing * ([...line].length - 1);
+    const lineSpacing = target && spreadWidth > 0 ? characterSpacing : 0;
+    const naturalWidth = lineSpacing ? spreadWidth : fontWidth;
     let lineScaleX = scaleX;
     let wordSpacing = 0;
     let measured = naturalWidth * scaleX;
@@ -218,6 +240,7 @@ async function drawPdfTextObject(pdfPage, object, scale, resolveFont, PDFLib, me
       wordSpacing = fit.wordSpacing;
       measured = (naturalWidth + wordSpacing * fit.gaps) * lineScaleX;
     }
+    const spacing = { wordSpacing, characterSpacing: lineSpacing };
     if (!wraps && measured > availableWidth * LINE_FIT_TOLERANCE) {
       const condensing = Math.max(MINIMUM_LINE_CONDENSING, availableWidth / measured);
       lineScaleX *= condensing;
@@ -231,7 +254,7 @@ async function drawPdfTextObject(pdfPage, object, scale, resolveFont, PDFLib, me
       const sin = Math.sin(angle);
       drawTextLine(pdfPage, PDFLib, line, {
         ...textOptions,
-        wordSpacing,
+        ...spacing,
         matrix: [cos * lineScaleX, sin * lineScaleX, -sin, cos, object.x * scale, firstBaseline],
         y: -index * lineHeight,
       });
@@ -249,7 +272,7 @@ async function drawPdfTextObject(pdfPage, object, scale, resolveFont, PDFLib, me
     } else if (object.align === "right") {
       x = (object.x + object.w) * scale - measured - padding;
     }
-    drawTextLine(pdfPage, PDFLib, line, { ...textOptions, wordSpacing, matrix: [lineScaleX, 0, 0, 1, x, 0], y });
+    drawTextLine(pdfPage, PDFLib, line, { ...textOptions, ...spacing, matrix: [lineScaleX, 0, 0, 1, x, 0], y });
   }
 }
 
