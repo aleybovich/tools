@@ -47,6 +47,7 @@ test("a text style survives copy and paste", () => {
     color: "#AA0000",
     align: "right",
     textScaleX: 0.97,
+    letterSpacing: 0.05,
     textOpacity: 0.8,
     fontAscent: 0.91,
     fontDescent: 0.21,
@@ -66,6 +67,12 @@ test("a text style survives copy and paste", () => {
   assert.equal(target.usesEmbeddedFont, true);
   assert.equal(target.matchedTextStyle, true);
   assert.ok(Math.abs(target.baselineOffset - 19.44) < 0.01);
+  // Letter spacing travels with the horizontal scale it is part of.
+  assert.equal(target.textScaleX, 0.97);
+  assert.equal(target.letterSpacing, 0.05);
+  const unspaced = { type: "text", text: "x", fontSize: 16, letterSpacing: 0.3 };
+  applyTextStyle(unspaced, parseTextStyleDescriptor(textStyleDescriptor({ ...source, letterSpacing: undefined })), {});
+  assert.equal(unspaced.letterSpacing, undefined);
 });
 
 test("pasted text styles are validated and clamped", () => {

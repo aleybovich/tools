@@ -16,7 +16,7 @@ export const EDIT_MAP_VERSION = 3;
 
 export const PROJECT_FORMAT = "paperwork-project";
 /** Version 8 stores the PDF as base64 (`pdfBase64`) instead of a number array (`pdf`). */
-export const PROJECT_VERSION = 8;
+export const PROJECT_VERSION = 9;
 
 /** Prefix of the copy/paste text-style string shown in the properties panel. */
 export const TEXT_STYLE_PREFIX = "PWSTYLE1:";

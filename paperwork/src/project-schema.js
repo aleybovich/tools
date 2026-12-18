@@ -41,6 +41,7 @@ function paragraphLines(value) {
     w: finiteNumber(line?.w),
     h: finiteNumber(line?.h),
     baseline: finiteNumber(line?.baseline),
+    letterSpacing: finiteNumber(line?.letterSpacing),
   }));
   return lines.every((line) => [line.x, line.y, line.w, line.h].every((n) => n !== undefined)) ? lines : undefined;
 }

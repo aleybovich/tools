@@ -17,7 +17,7 @@
  */
 
 import { normalizedFontKey } from "./fonts.js";
-import { createTextPainter, wordGapUnits } from "./pdf-text.js";
+import { advanceUnits, createTextPainter, wordGapUnits } from "./pdf-text.js";
 
 /** Advance, in 1/1000 em, for a space in a font that never painted one. */
 const DEFAULT_SPACE_ADVANCE = 260;
@@ -372,9 +372,14 @@ export function createSourceGlyphFont({ output, PDFLib, copier, dictionary, byte
       return missing;
     },
 
-    widthOfTextAtSize(text, size) {
-      const units = layout(text).reduce((sum, glyph) => sum + (glyph ? glyph.width : spaceAdvance), 0);
-      return units * size / 1000;
+    /**
+     * Width of `text` at `size`, with `characterSpacing` (points) after every
+     * glyph and every gap drawn in place of a space, as `drawText` draws it.
+     */
+    widthOfTextAtSize(text, size, characterSpacing = 0) {
+      const glyphs = layout(text);
+      const units = glyphs.reduce((sum, glyph) => sum + (glyph ? glyph.width : spaceAdvance), 0);
+      return units * size / 1000 + characterSpacing * glyphs.length;
     },
 
     /**
@@ -385,6 +390,8 @@ export function createSourceGlyphFont({ output, PDFLib, copier, dictionary, byte
     drawText(pdfPage, text, { x = 0, y = 0, size, color, opacity = 1, wordSpacing = 0, characterSpacing = 0 }) {
       const { PDFHexString } = PDFLib;
       const wordGap = wordGapUnits(wordSpacing, size);
+      // Character spacing follows every code shown; a gap standing for a space gets it too.
+      const spacingGap = advanceUnits(characterSpacing, size);
       const pieces = [];
       let codes = "";
       const flush = () => {
@@ -401,7 +408,7 @@ export function createSourceGlyphFont({ output, PDFLib, copier, dictionary, byte
       words.forEach((word, index) => {
         for (const glyph of layout(word)) {
           if (glyph) addCode(glyph);
-          else addGap(spaceAdvance);
+          else addGap(spaceAdvance + spacingGap);
         }
         if (index === words.length - 1) return;
         // The space between two words: the font's own space if it has one, with any extra after it.
@@ -409,7 +416,7 @@ export function createSourceGlyphFont({ output, PDFLib, copier, dictionary, byte
           addCode(spaceGlyph);
           if (wordGap) addGap(wordGap);
         } else {
-          addGap(spaceAdvance + wordGap);
+          addGap(spaceAdvance + wordGap + spacingGap);
         }
       });
       flush();

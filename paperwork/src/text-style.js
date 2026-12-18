@@ -25,6 +25,8 @@ export function textStyleDescriptor(object) {
     color: object.color || NEW_TEXT_COLOR,
     align: object.align || "left",
     scaleX: styleNumber(object.textScaleX, 1),
+    // Part of the width `scaleX` describes; without it the width would go between the words.
+    spacing: styleNumber(object.letterSpacing, 0),
     opacity: styleNumber(object.textOpacity, 1),
     ascent: styleNumber(object.fontAscent, 0.9),
     descent: styleNumber(object.fontDescent, 0.2),
@@ -51,6 +53,7 @@ export function parseTextStyleDescriptor(value) {
     color: style.color.toLowerCase(),
     align,
     scaleX: clamp(Number(style.scaleX) || 1, 0.5, 2),
+    letterSpacing: clamp(Number(style.spacing) || 0, -0.2, 2),
     opacity: clamp(Number(style.opacity) || 1, 0.1, 1),
     ascent: clamp(Number(style.ascent) || 0.9, 0.3, 1.5),
     descent: clamp(Number(style.descent) || 0.2, 0, 0.8),
@@ -77,7 +80,8 @@ export function applyTextStyle(object, style, fontFaces) {
   object.color = style.color;
   object.align = style.align;
   object.textScaleX = style.scaleX;
-  delete object.letterSpacing;
+  if (style.letterSpacing) object.letterSpacing = style.letterSpacing;
+  else delete object.letterSpacing;
   object.textOpacity = style.opacity;
   object.fontAscent = style.ascent;
   object.fontDescent = style.descent;

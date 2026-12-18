@@ -48,5 +48,8 @@ export function createTextPainter(output, PDFLib) {
   };
 }
 
+/** An advance given in points, in thousandths of the font size. */
+export const advanceUnits = (points, size) => (points && size > 0 ? points * 1000 / size : 0);
+
 /** Extra advance after a space, in thousandths of the font size, for a word spacing given in points. */
 export const wordGapUnits = (wordSpacing, size) => (wordSpacing && size > 0 ? wordSpacing * 1000 / size : 0);

@@ -31,6 +31,7 @@ function fakePdfLib() {
     setFontAndSize: operator("Tf"),
     moveText: operator("Td"),
     setGraphicsState: operator("gs"),
+    setCharacterSpacing: operator("Tc"),
   };
 }
 
@@ -263,4 +264,15 @@ test("a source font widens the gaps between words on request", () => {
   const other = fakePage();
   withoutSpace.drawText(other, "a a", { size: 10, color: "black", wordSpacing: 2 });
   assert.deepEqual(other.operators.find((operator) => operator.name === "TJ").args, [["<41>", -460, "<41>"]]);
+});
+
+test("a gap standing for a space takes the letter spacing a glyph would get", () => {
+  const { font } = sourceFont({ a: { code: 65, width: 500 } });
+  // Two letters and a gap, each followed by 1pt: 2 * 5 + 2.6 (gap) + 3 * 1.
+  assert.ok(Math.abs(font.widthOfTextAtSize("a a", 10, 1) - 15.6) < 1e-9);
+  const page = fakePage();
+  font.drawText(page, "a a", { size: 10, color: "black", characterSpacing: 1 });
+  // The gap is 260 for the missing space plus 100 for the spacing a glyph would have had.
+  assert.deepEqual(page.operators.find((operator) => operator.name === "TJ").args, [["<41>", -360, "<41>"]]);
+  assert.deepEqual(page.operators.filter((operator) => operator.name === "Tc").map((operator) => operator.args[0]), [1, 0]);
 });

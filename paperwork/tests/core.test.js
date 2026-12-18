@@ -98,6 +98,13 @@ test("a paragraph is letter-spaced only when all of its lines are", () => {
   ]);
   assert.equal(mixed.length, 1);
   assert.equal(mixed[0].letterSpacing, undefined);
+  // Each line keeps its own spacing for as long as the paragraph is untouched.
+  assert.deepEqual(mixed[0].paragraphLines.map((line) => line.letterSpacing), [0.1, undefined]);
+  const opposite = groupTextObjectsIntoParagraphs([
+    textRun("This is the first line of a paragraph", 100, { letterSpacing: 0.07 }),
+    textRun("and this is the second line of it", 114, { letterSpacing: -0.07 }),
+  ]);
+  assert.equal(opposite[0].letterSpacing, undefined);
 });
 
 test("lines in different typography or in table rows stay separate", () => {

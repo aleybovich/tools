@@ -153,3 +153,13 @@ test("letter spacing is set for one line of text and set back after it", async (
   const operators = [...content.matchAll(/([\d.]+) Tc|(TJ)/g)].map(([, spacing, shown]) => shown || `Tc ${spacing}`);
   assert.deepEqual(operators, ["Tc 1.2", "TJ", "Tc 0", "Tc 1.2", "TJ", "Tc 0", "TJ"]);
 });
+
+test("letter spacing is part of a font file's width, spaces included", async () => {
+  const { output, resolveFont } = await resolverWith();
+  const { font } = await resolveFont({ type: "text", fontFamily: "Helvetica" }, "мир мир");
+  const size = 10;
+  const plain = font.widthOfTextAtSize("мир мир", size);
+  assert.ok(Math.abs(font.widthOfTextAtSize("мир мир", size, 1) - (plain + 7)) < 1e-9);
+  font.drawText(output.addPage([300, 100]), "мир мир", { x: 10, y: 50, size, color: PDFLib.rgb(0, 0, 0) });
+  await output.save();
+});

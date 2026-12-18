@@ -14,6 +14,8 @@ import { $, downloadBlob } from "./utils/dom.js";
 const FIRST_VERSION_WITH_SAVED_APPEARANCE = 6;
 /** Projects before this version stored paragraphs with hard line breaks. */
 const FIRST_VERSION_WITH_REFLOWED_PARAGRAPHS = 7;
+/** Projects before this version did not store letter spacing; it is re-detected from the PDF. */
+const FIRST_VERSION_WITH_LETTER_SPACING = 9;
 
 const APPEARANCE_KEYS = [
   "color",
@@ -83,6 +85,21 @@ function rehydrateEmbeddedFonts(objects, fontFaces) {
   }
 }
 
+/**
+ * Give text saved without letter spacing the spacing detected for it. The
+ * spacing belongs to the horizontal scale it was detected with, so text
+ * whose scale has changed since (a new font, a pasted style) gets none.
+ */
+function copyLetterSpacing(saved, detected) {
+  const sameScale = Math.abs((Number(saved.textScaleX) || 1) - (Number(detected.textScaleX) || 1)) < 0.001;
+  if (!sameScale) return;
+  if (detected.letterSpacing) saved.letterSpacing = detected.letterSpacing;
+  saved.paragraphLines?.forEach((line, index) => {
+    const detectedLine = detected.paragraphLines?.[index];
+    if (detectedLine?.letterSpacing && detectedLine.text === line.text) line.letterSpacing = detectedLine.letterSpacing;
+  });
+}
+
 /** Upgrade objects saved by older project versions using what was detected in the PDF. */
 function migrateProjectObjects(savedObjects, detectedObjects, projectVersion) {
   const detectedText = detectedObjects.filter((object) => object.type === "pdfText");
@@ -93,14 +110,18 @@ function migrateProjectObjects(savedObjects, detectedObjects, projectVersion) {
       && saved.paragraphLines?.length > 1
       && projectVersion < FIRST_VERSION_WITH_REFLOWED_PARAGRAPHS;
     if (needsReflow) saved.text = saved.text.replace(/\s*[\r\n]+\s*/g, " ");
-    if (projectVersion >= FIRST_VERSION_WITH_SAVED_APPEARANCE) return saved;
+    if (projectVersion >= FIRST_VERSION_WITH_LETTER_SPACING) return saved;
 
     const match = detectedText.find((candidate) => (
       candidate.page === saved.page
       && Math.abs(candidate.sourceX - saved.sourceX) <= 2
       && Math.abs(candidate.sourceY - saved.sourceY) <= 2
     ));
-    if (match) APPEARANCE_KEYS.forEach((key) => { saved[key] = match[key]; });
+    if (!match) return saved;
+    if (projectVersion < FIRST_VERSION_WITH_SAVED_APPEARANCE) {
+      APPEARANCE_KEYS.forEach((key) => { saved[key] = match[key]; });
+    }
+    copyLetterSpacing(saved, match);
     return saved;
   });
 }

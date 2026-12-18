@@ -24,7 +24,7 @@
  */
 
 import { cleanPdfFontName, genericFontFamily, installedFontName, isStandardFontName, normalizedFontKey } from "./fonts.js";
-import { createTextPainter, wordGapUnits } from "./pdf-text.js";
+import { advanceUnits, createTextPainter, wordGapUnits } from "./pdf-text.js";
 import { createSourceGlyphFont, decodedFontName, fontIdentityKey } from "./source-fonts.js";
 
 const REPLACEMENT_CHARACTER = "?";
@@ -185,12 +185,17 @@ function pdfLibFont(font, kind, hasCharacter, paintText) {
   return {
     name: font.name,
     kind,
-    widthOfTextAtSize(text, size) {
+    /**
+     * Width of `text` at `size`, with `characterSpacing` (points) after every
+     * character drawn, a space drawn as a gap included, as `drawText` draws it.
+     */
+    widthOfTextAtSize(text, size, characterSpacing = 0) {
       const line = drawable(text);
-      if (hasSpace) return font.widthOfTextAtSize(line, size);
+      const spacing = characterSpacing * [...line].length;
+      if (hasSpace) return font.widthOfTextAtSize(line, size) + spacing;
       const words = line.split(" ");
       const gaps = (words.length - 1) * MISSING_SPACE_ADVANCE * size / 1000;
-      return words.reduce((sum, word) => sum + (word ? font.widthOfTextAtSize(word, size) : 0), gaps);
+      return words.reduce((sum, word) => sum + (word ? font.widthOfTextAtSize(word, size) : 0), gaps + spacing);
     },
     /**
      * Draw one line of text with its baseline starting at (`x`, `y`).
@@ -210,7 +215,8 @@ function pdfLibFont(font, kind, hasCharacter, paintText) {
           const shown = last || !hasSpace ? word : `${word} `;
           if (shown) pieces.push(font.encodeText(shown));
           if (last) return;
-          const gap = wordGap + (hasSpace ? 0 : MISSING_SPACE_ADVANCE);
+          // A gap standing for a space also takes the spacing a space glyph would get.
+          const gap = wordGap + (hasSpace ? 0 : MISSING_SPACE_ADVANCE + advanceUnits(characterSpacing, size));
           if (gap) pieces.push(gap);
         });
       } else {

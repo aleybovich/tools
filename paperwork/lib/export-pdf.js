@@ -138,6 +138,8 @@ function lineTargets(object, lines, { multiline, scaleX, measureEditorText }) {
     if (keepsSourceLines) {
       return sourceLines.map((line) => ({
         width: line.w,
+        // Lines of one paragraph can be spaced differently.
+        letterSpacing: Number(line.letterSpacing) || 0,
         ...(Number.isFinite(line.x) && Number.isFinite(line.baseline) ? { x: line.x, baseline: line.baseline } : {}),
       }));
     }
@@ -149,14 +151,15 @@ function lineTargets(object, lines, { multiline, scaleX, measureEditorText }) {
 }
 
 /**
- * Letter spacing the text has in the source, in points per character at
- * `fontSize`. Detection records it per object, as a fraction of the font
- * size; it only means something together with the object's `textScaleX`.
+ * Letter spacing in points per character at `fontSize`, for a letter spacing
+ * recorded as a fraction of the font size. Detection records it per object
+ * and per line of a paragraph; it only means something together with the
+ * object's `textScaleX`.
  */
-function characterSpacingOf(object, fontSize) {
-  const letterSpacing = Number(object.letterSpacing);
-  if (!Number.isFinite(letterSpacing)) return 0;
-  return clamp(letterSpacing, MINIMUM_LETTER_SPACING, MAXIMUM_LETTER_SPACING) * fontSize;
+function characterSpacingOf(letterSpacing, fontSize) {
+  const value = Number(letterSpacing);
+  if (!Number.isFinite(value)) return 0;
+  return clamp(value, MINIMUM_LETTER_SPACING, MAXIMUM_LETTER_SPACING) * fontSize;
 }
 
 /**
@@ -206,7 +209,7 @@ async function drawPdfTextObject(pdfPage, object, scale, resolveFont, PDFLib, me
     );
   }
   const targets = matched ? lineTargets(object, lines, { multiline, scaleX, measureEditorText }) : [];
-  const characterSpacing = matched ? characterSpacingOf(object, fontSize) : 0;
+  const characterSpacing = matched ? characterSpacingOf(object.letterSpacing, fontSize) : 0;
 
   const textOptions = {
     size: fontSize,
@@ -227,10 +230,12 @@ async function drawPdfTextObject(pdfPage, object, scale, resolveFont, PDFLib, me
     const target = targets[index];
     // Letter spacing is only applied where the line is fitted to a width:
     // `textScaleX` alone already has the spacing in it, as wider letters.
+    const lineSpacing = target
+      ? (target.letterSpacing !== undefined ? characterSpacingOf(target.letterSpacing, fontSize) : characterSpacing)
+      : 0;
     // The spacing after the last letter is not part of a line's width.
-    const spreadWidth = fontWidth + characterSpacing * ([...line].length - 1);
-    const lineSpacing = target && spreadWidth > 0 ? characterSpacing : 0;
-    const naturalWidth = lineSpacing ? spreadWidth : fontWidth;
+    const spreadWidth = lineSpacing ? font.widthOfTextAtSize(line, fontSize, lineSpacing) - lineSpacing : fontWidth;
+    const naturalWidth = spreadWidth > 0 ? spreadWidth : fontWidth;
     let lineScaleX = scaleX;
     let wordSpacing = 0;
     let measured = naturalWidth * scaleX;

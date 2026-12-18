@@ -100,6 +100,9 @@ export function normalizeGroupedParagraphText(objects) {
     .replace(/[\t ]+/g, " ");
 }
 
+/** Letter spacing below this fraction of the font size is taken for none (as in detection). */
+const MINIMUM_PARAGRAPH_LETTER_SPACING = 0.01;
+
 function mergeParagraphObjects(objects, lineHeight) {
   const first = objects[0];
   const bounds = objects.map(sourceBounds);
@@ -112,10 +115,12 @@ function mergeParagraphObjects(objects, lineHeight) {
     sum + (Number(object[key]) || fallback) * String(object.text || "").length
   ), 0) / totalCharacters;
 
-  // Letter spacing is a property of the whole paragraph or of none of it.
-  const letterSpacing = objects.every((object) => Number(object.letterSpacing))
+  // The paragraph as a whole (once edited) is letter-spaced only if every line
+  // is, and by a noticeable amount; untouched lines keep their own spacing.
+  const averageSpacing = objects.every((object) => Number(object.letterSpacing))
     ? weighted("letterSpacing", 0)
-    : undefined;
+    : 0;
+  const letterSpacing = Math.abs(averageSpacing) >= MINIMUM_PARAGRAPH_LETTER_SPACING ? averageSpacing : undefined;
 
   return {
     ...first,
@@ -138,6 +143,7 @@ function mergeParagraphObjects(objects, lineHeight) {
       text: object.text,
       ...sourceBounds(object),
       baseline: baselineOf(object),
+      ...(Number(object.letterSpacing) ? { letterSpacing: Number(object.letterSpacing) } : {}),
     })),
   };
 }
