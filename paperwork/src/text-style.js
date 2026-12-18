@@ -69,6 +69,8 @@ export function applyTextStyle(object, style, fontFaces) {
   object.fontFamily = style.family;
   object.fontCssFamily = embeddedFamily;
   object.usesEmbeddedFont = Boolean(embeddedFamily);
+  // A paragraph's line pitch is stored in pixels and has to follow the size.
+  if (Number.isFinite(object.lineHeight) && object.fontSize > 0) object.lineHeight *= style.size / object.fontSize;
   object.fontSize = style.size;
   object.fontWeight = style.weight;
   object.fontStyle = style.slant;

@@ -20,6 +20,8 @@ import { normalizedFontKey } from "./fonts.js";
 
 /** Advance, in 1/1000 em, for a space in a font that never painted one. */
 const DEFAULT_SPACE_ADVANCE = 260;
+/** How many glyphs back a ligature may reach when text is matched to glyphs. */
+const MAX_LIGATURE_LOOKBACK = 3;
 /** How deep to follow form XObjects when looking for font resources. */
 const MAX_RESOURCE_DEPTH = 8;
 
@@ -31,12 +33,95 @@ const MAX_RESOURCE_DEPTH = 8;
 export const fontIdentityKey = (name) => String(name || "").replace(/[^a-z0-9+]/gi, "").toLowerCase();
 
 const isWhitespace = (character) => /\s/u.test(character);
+/** Invisible format characters (zero-width space, joiners, direction marks) draw nothing. */
+const isInvisible = (character) => /\p{Cf}/u.test(character);
+
+/**
+ * Create the function that splits text into the glyphs of one font, as
+ * recorded by `collectSourceGlyphs`.
+ *
+ * `match(text, onMissing)` returns one entry per drawn glyph: `{ code, width }`,
+ * or `null` for whitespace the font has no glyph for (drawn as a gap).
+ * Invisible format characters without a glyph are left out, and `onMissing`
+ * is called with every other character that cannot be drawn.
+ *
+ * A glyph's own spelling always wins. Compatibility spellings (the "fi" that
+ * text extraction reports for an "ﬁ" ligature glyph) are only a fallback for
+ * text nothing else matches: used freely, "№", whose compatibility spelling
+ * is "No", would take over every "No" in the font.
+ */
+export function createGlyphMatcher({ glyphs, compatibility = new Map() }, maximumCode = Infinity) {
+  const lengthsOf = (map) => [...new Set([...map.keys()].map((key) => key.length))].sort((first, second) => second - first);
+  const tables = [[glyphs, lengthsOf(glyphs)], [compatibility, lengthsOf(compatibility)]];
+
+  const longestMatch = (text, index) => {
+    for (const [map, lengths] of tables) {
+      for (const length of lengths) {
+        const glyph = map.get(text.slice(index, index + length));
+        if (glyph && glyph.code < maximumCode) return { glyph, length };
+      }
+    }
+    return null;
+  };
+
+  /**
+   * A compatibility glyph that covers the character at `index` together with
+   * up to `MAX_LIGATURE_LOOKBACK` glyphs matched just before it: the "ﬁ" of a
+   * font that painted "f" on its own but "i" only inside that ligature.
+   */
+  const ligatureOver = (text, index, starts) => {
+    for (let back = 1; back <= Math.min(MAX_LIGATURE_LOOKBACK, starts.length); back += 1) {
+      const start = starts[starts.length - back];
+      for (const length of tables[1][1]) {
+        if (start + length <= index) break;
+        const glyph = compatibility.get(text.slice(start, start + length));
+        if (glyph && glyph.code < maximumCode) return { glyph, back, start, end: start + length };
+      }
+    }
+    return null;
+  };
+
+  return function match(text, onMissing) {
+    const runs = [];
+    /** Where in `text` each run starts. */
+    const starts = [];
+    for (let index = 0; index < text.length;) {
+      const found = longestMatch(text, index);
+      if (found) {
+        runs.push(found.glyph);
+        starts.push(index);
+        index += found.length;
+        continue;
+      }
+      const character = String.fromCodePoint(text.codePointAt(index));
+      const ligature = isWhitespace(character) || isInvisible(character) ? null : ligatureOver(text, index, starts);
+      if (ligature) {
+        runs.length -= ligature.back;
+        starts.length -= ligature.back;
+        runs.push(ligature.glyph);
+        starts.push(ligature.start);
+        index = ligature.end;
+        continue;
+      }
+      if (isWhitespace(character)) {
+        runs.push(null);
+        starts.push(index);
+      } else if (!isInvisible(character)) {
+        onMissing?.(character);
+      }
+      index += character.length;
+    }
+    return runs;
+  };
+}
 
 /**
  * Record, for every font in the document, which character code paints which
- * text. Returns `Map<fontIdentityKey, { glyphs, fontCount }>` where `glyphs`
- * maps a string (usually one character, more for ligatures) to
- * `{ code, width }` and `fontCount` is how many distinct fonts share the name.
+ * text. Returns `Map<fontIdentityKey, { glyphs, compatibility, fontCount }>`.
+ * `glyphs` maps a string (usually one character, more for ligatures) to
+ * `{ code, width }`, `compatibility` does the same for the compatibility
+ * spellings of those strings (see `createGlyphMatcher`), and `fontCount` is
+ * how many distinct fonts share the name.
  */
 export async function collectSourceGlyphs(pdfDocumentProxy, pdfjsLib) {
   const { OPS } = pdfjsLib;
@@ -57,7 +142,7 @@ export async function collectSourceGlyphs(pdfDocumentProxy, pdfjsLib) {
       const key = fontIdentityKey(name);
       let table = null;
       if (key) {
-        table = tables.get(key) ?? { glyphs: new Map(), fontCount: 0 };
+        table = tables.get(key) ?? { glyphs: new Map(), compatibility: new Map(), fontCount: 0 };
         table.fontCount += 1;
         tables.set(key, table);
       }
@@ -70,9 +155,14 @@ export async function collectSourceGlyphs(pdfDocumentProxy, pdfjsLib) {
     const { unicode, originalCharCode: code, width } = glyph;
     if (typeof unicode !== "string" || !unicode || !Number.isInteger(code) || code < 0) return;
     const entry = { code, width: Number.isFinite(width) ? width : 0 };
-    // Extracted text is normalised, so index the glyph under those spellings too.
-    for (const spelling of [unicode, unicode.normalize("NFC"), unicode.normalize("NFKC")]) {
+    const composed = unicode.normalize("NFC");
+    for (const spelling of [unicode, composed]) {
       if (spelling && !table.glyphs.has(spelling)) table.glyphs.set(spelling, entry);
+    }
+    // Extracted text spells ligatures and similar glyphs out; see `createGlyphMatcher`.
+    const spelledOut = unicode.normalize("NFKC");
+    if (spelledOut && spelledOut !== unicode && spelledOut !== composed && !table.compatibility.has(spelledOut)) {
+      table.compatibility.set(spelledOut, entry);
     }
   };
 
@@ -230,45 +320,16 @@ export function readSourceFonts(sourcePdf, PDFLib) {
  * @param {object} options.dictionary the font dictionary in the source document
  * @param {number} options.bytesPerCode 1 for simple fonts, 2 for identity-encoded composite fonts
  * @param {Map<string, { code: number, width: number }>} options.glyphs
+ * @param {Map<string, { code: number, width: number }>} [options.compatibility] see `createGlyphMatcher`
  * @param {string} options.name
  */
-export function createSourceGlyphFont({ output, PDFLib, copier, dictionary, bytesPerCode, glyphs, name }) {
-  const keyLengths = [...new Set([...glyphs.keys()].map((key) => key.length))].sort((first, second) => second - first);
-  const maximumCode = 256 ** bytesPerCode;
+export function createSourceGlyphFont({ output, PDFLib, copier, dictionary, bytesPerCode, glyphs, compatibility, name }) {
+  const layout = createGlyphMatcher({ glyphs, compatibility }, 256 ** bytesPerCode);
   const spaceAdvance = glyphs.get(" ")?.width || DEFAULT_SPACE_ADVANCE;
   /** The copied dictionary; created on first use so unused fonts are not carried over. */
   let reference = null;
   const fontKeyByPage = new WeakMap();
   const opacityKeysByPage = new WeakMap();
-
-  /**
-   * Split text into glyphs, longest match first. Whitespace without a glyph
-   * becomes a gap (`null`); `onMissing` is called for anything else that
-   * cannot be drawn.
-   */
-  const layout = (text, onMissing) => {
-    const runs = [];
-    for (let index = 0; index < text.length;) {
-      let length = 0;
-      for (const candidate of keyLengths) {
-        const glyph = glyphs.get(text.slice(index, index + candidate));
-        if (glyph && glyph.code < maximumCode) {
-          runs.push(glyph);
-          length = candidate;
-          break;
-        }
-      }
-      if (length) {
-        index += length;
-        continue;
-      }
-      const character = String.fromCodePoint(text.codePointAt(index));
-      if (isWhitespace(character)) runs.push(null);
-      else onMissing?.(character);
-      index += character.length;
-    }
-    return runs;
-  };
 
   const fontKeyFor = (pdfPage) => {
     if (!fontKeyByPage.has(pdfPage)) {

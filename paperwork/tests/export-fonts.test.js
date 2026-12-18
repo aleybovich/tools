@@ -64,3 +64,56 @@ test("letters a font builds from parts still extract as the letters that were ty
   assert.equal(await exportAndExtract("Thị"), "Thị");
   assert.equal(await exportAndExtract("Привет, Щёлочь. Nguyễn Thị Ánh ở Đống Đa"), "Привет, Щёлочь. Nguyễn Thị Ánh ở Đống Đa");
 });
+
+/** A resolver over real PDF-lib with nothing but the given embedded font files of the "source". */
+async function resolverWith(programs = new Map()) {
+  const output = await PDFLib.PDFDocument.create();
+  output.registerFontkit(fontkit);
+  const warnings = [];
+  const resolveFont = createExportFontResolver({
+    output,
+    PDFLib,
+    fontkit,
+    sourceFonts: { dictionaries: new Map(), programs },
+    sourceGlyphs: new Map(),
+    loadFallbackFont: async () => new Uint8Array(vendorFile("fonts/NotoSans-Regular.ttf")),
+    onWarning: (warning) => warnings.push(warning),
+  });
+  return { output, resolveFont, warnings };
+}
+
+test("spaces and invisible characters a standard font lacks do not break the export", async () => {
+  const { output, resolveFont } = await resolverWith();
+  const text = "Total 1\u2009000\u202f000\u200b\u3000kg";
+  const { font, text: drawn } = await resolveFont({ type: "table", fontFamily: "Helvetica" }, text);
+  assert.equal(font.kind, "standard");
+  assert.ok(font.widthOfTextAtSize(drawn, 10) > 0);
+  font.drawText(output.addPage([300, 100]), drawn, { x: 10, y: 50, size: 10, color: PDFLib.rgb(0, 0, 0) });
+  await output.save();
+});
+
+test("plain text does not borrow another face of a font embedded in the PDF", async () => {
+  const boldItalic = new Uint8Array(vendorFile("fonts/NotoSerif-BoldItalic.ttf"));
+  const { resolveFont } = await resolverWith(new Map([["timesnewromanpsbolditalicmt", boldItalic]]));
+  const plain = await resolveFont({ type: "text", fontFamily: "Times New Roman" }, "Hello world");
+  assert.equal(plain.font.kind, "standard");
+  // Regular text of that family in the PDF does not get the bold italic file either...
+  const regular = await resolveFont({ type: "pdfText", fontRawName: "TimesNewRomanPSMT", fontFamily: "serif" }, "Hello");
+  assert.equal(regular.font.kind, "standard");
+  // ...while the face itself, under a neutral variation of its name, does.
+  const same = await resolveFont({ type: "pdfText", fontRawName: "ABCDEF+TimesNewRomanPS-BoldItalic", fontWeight: 700, fontStyle: "italic" }, "Hello");
+  assert.equal(same.font.kind, "embedded");
+});
+
+test("every change of typeface is reported, a standard font standing in for itself is not", async () => {
+  const { resolveFont, warnings } = await resolverWith();
+  await resolveFont({ type: "text", fontFamily: "Helvetica" }, "Hello");
+  await resolveFont({ type: "pdfText", fontRawName: "Times-Roman", fontFamily: "Times New Roman" }, "Hello");
+  assert.deepEqual(warnings, []);
+  await resolveFont({ type: "pdfText", fontRawName: "Times-Roman", fontFamily: "Times New Roman" }, "Привет");
+  await resolveFont({ type: "pdfText", fontRawName: "FreeSerif", fontFamily: "serif" }, "Hello");
+  assert.deepEqual(warnings.at(-1).substitutions, [
+    { from: "Times-Roman", to: "NotoSans-Regular" },
+    { from: "FreeSerif", to: "Times-Roman" },
+  ]);
+});

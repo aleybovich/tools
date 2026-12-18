@@ -46,6 +46,8 @@ function sourceLineBreaks(object, text) {
  */
 export function layoutWrappedText(object, text, maximumWidth, measureText) {
   const source = sourceLineBreaks(object, text);
+  // An untouched paragraph fits as it is; measuring it in another font could only say otherwise by mistake.
+  if (source && object.type === "pdfText" && !object.modified) return source;
   if (source?.every((line) => measureText(line) <= maximumWidth * SOURCE_LINE_FIT_TOLERANCE)) return source;
   return wrapTextLines(text, maximumWidth, measureText);
 }

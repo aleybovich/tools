@@ -45,9 +45,28 @@ export function fitsStandardFontEncoding(text) {
   for (const character of String(text ?? "")) {
     const code = character.codePointAt(0);
     const printable = (code >= 0x20 && code <= 0x7e) || (code >= 0xa0 && code <= 0xff);
-    if (!printable && !/\s/.test(character) && !WIN_ANSI_EXTRAS.has(character)) return false;
+    if (!printable && !/[\s\p{Cf}]/u.test(character) && !WIN_ANSI_EXTRAS.has(character)) return false;
   }
   return true;
+}
+
+/** The names of the standard PDF text fonts, which every PDF reader supplies itself. */
+const STANDARD_FONT_NAMES = /^(helvetica|times|courier)(-(roman|bold|italic|oblique|bolditalic|boldoblique))?$/i;
+
+/** Whether a PDF font name is one of the standard fonts (Helvetica, Times-Roman, Courier, and their styles). */
+export const isStandardFontName = (name) => STANDARD_FONT_NAMES.test(cleanPdfFontName(name));
+
+/**
+ * The name under which a font is likely installed on a computer, for a PDF
+ * font name or a CSS family: the standard Times and Courier are Times New
+ * Roman and Courier New there.
+ */
+export function installedFontName(name) {
+  const clean = cleanPdfFontName(name);
+  if (!isStandardFontName(clean)) return clean;
+  if (/^times/i.test(clean)) return "Times New Roman";
+  if (/^courier/i.test(clean)) return "Courier New";
+  return "Helvetica";
 }
 
 const CSS_GENERIC_FAMILIES = { sans: "sans-serif", serif: "serif", mono: "monospace" };

@@ -25,7 +25,7 @@ import {
   RENDER_SCALE,
   TEXT_ALIGNMENTS,
 } from "../constants.js";
-import { currentFontId, missingFontCharacters, STANDARD_FONTS } from "../document-fonts.js";
+import { currentFontId, fontSource, missingFontCharacters, STANDARD_FONTS } from "../document-fonts.js";
 import { describeObject, isImportedObject, isTextObject, usesMatchedStyle } from "../object-types.js";
 import { selectedObject, state } from "../state.js";
 import { getDetectedTableGeometry } from "../table-rows.js";
@@ -211,6 +211,10 @@ function missingGlyphsMessage(object) {
   if (!missing.length) return "";
   const listed = missing.slice(0, MAX_LISTED_CHARACTERS).join(" ");
   const more = missing.length > MAX_LISTED_CHARACTERS ? " ..." : "";
+  if (fontSource(object, state.fontGlyphs) === "standard") {
+    return `Helvetica, Times, and Courier have no ${listed}${more}. On export, this text is drawn with a similar `
+      + "font installed on your computer if there is one (Chrome or Edge), otherwise with a bundled font.";
+  }
   return `This PDF's copy of the font has no ${listed}${more}. On export, this text is drawn with the font `
     + "installed on your computer if there is one (Chrome or Edge), otherwise with a similar font.";
 }

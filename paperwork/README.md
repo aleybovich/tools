@@ -59,7 +59,8 @@ original PDF plus all objects, for continuing later without exporting.
 Text keeps the font it has in the source PDF. The exporter copies each font
 of the source into the output unchanged and writes text with the same
 character codes the source used, so untouched text comes out glyph for glyph
-as it went in, whatever the font format or encoding. This works the same for
+as it went in, for the usual kinds of fonts (see the limitations for the
+exceptions). This works the same for
 Cyrillic, Vietnamese, or any other script the PDF already contains.
 
 The catch is on the PDF side: a PDF normally embeds only the letters it
@@ -152,8 +153,9 @@ each of the eight files.
 ## Known limitations
 
 - **Everything except text is rasterised on export.** Vector artwork loses its
-  sharpness, and links, form fields, bookmarks, annotations, and accessibility
-  tags are not carried over.
+  sharpness, and links, bookmarks, and accessibility tags are not carried
+  over. Form fields and annotations stay visible as part of the page image,
+  with their text, but can no longer be filled in or selected.
 - **Scanned pages cannot be exported as editable PDFs.** A page that is just
   an image is detected and its regions can be moved or removed, but there is
   no OCR, so export refuses rather than produce a misleading file.
@@ -162,8 +164,15 @@ each of the eight files.
 - **Password-protected PDFs are not supported.**
 - **New letters can change the font of a text block.** See "Fonts" above:
   letters the PDF's font subset lacks come from the installed font (Chromium
-  only) or a Noto substitute. The editor preview shows such letters in a
-  browser fallback font, which may differ slightly from the export.
+  only) or a Noto substitute. The editor shows the block in that font, with
+  two exceptions it cannot know about: a font the PDF embeds completely (the
+  export keeps it), and an installed font the export refuses (a font
+  collection file, or a licence that forbids embedding).
+- **Some fonts cannot be reused as they are.** Type 3 fonts, composite fonts
+  with an encoding other than Identity-H, and fonts that share one name
+  within a document are not copied over. Text in them, edited or not, is
+  drawn from the embedded font file where that can be addressed by Unicode,
+  otherwise in a substitute as for new letters, and the export says so.
 - **Letter spacing is evened out.** Text is redrawn with the font's natural
   spacing, scaled to the original line width, so hand-kerned or justified
   lines can shift by a fraction of a point.

@@ -23,9 +23,10 @@ function isFontCollection(bytes) {
 
 /**
  * Pick the installed font a PDF font name refers to: by PostScript name
- * (what PDFs normally record), then full name, then family. The weight and
- * slant must match in every case, since a name such as "Arial" says nothing
- * about them.
+ * (what PDFs normally record), then full name, then family, each time in the
+ * wanted weight and slant, since a name such as "Arial" says nothing about
+ * them. Failing that, the face with exactly that PostScript name is taken as
+ * it is: "Arial-Black" is one face, whatever style it is filed under.
  */
 export function findLocalFont(fonts, { name, bold, italic }) {
   const key = normalizedFontKey(name);
@@ -35,6 +36,7 @@ export function findLocalFont(fonts, { name, bold, italic }) {
   return sameStyle.find((font) => normalizedFontKey(font.postscriptName) === key)
     ?? sameStyle.find((font) => normalizedFontKey(font.fullName) === key)
     ?? sameStyle.find((font) => Boolean(family) && normalizedFontKey(font.family) === family)
+    ?? fonts.find((font) => normalizedFontKey(font.postscriptName) === key)
     ?? null;
 }
 

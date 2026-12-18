@@ -28,6 +28,9 @@ const ROTATION_EPSILON = 0.5;
 const MINIMUM_LINE_CONDENSING = 0.8;
 /** Overshoot of the box width that is not worth condensing for. */
 const LINE_FIT_TOLERANCE = 1.01;
+/** Limits of the horizontal scaling that fits a line to the width it had in the source or the editor. */
+const MINIMUM_LINE_SCALE = 0.5;
+const MAXIMUM_LINE_SCALE = 2;
 
 const OPAQUE_TYPES = ["whiteout", "image", "table"];
 const IMPORTED_GRAPHIC_TYPES = ["pdfImage", "pdfGraphic"];
@@ -106,7 +109,32 @@ function drawTextLine(pdfPage, PDFLib, line, { font, matrix, invisible, y, ...te
   pdfPage.pushOperators(PDFLib.popGraphicsState());
 }
 
-async function drawPdfTextObject(pdfPage, object, scale, resolveFont, PDFLib) {
+/**
+ * How wide each line of matched text has to come out, in editor pixels.
+ *
+ * `textScaleX` cannot simply be applied to the export font: it relates the
+ * line's width to the font the *editor* measured it in, which is often a
+ * different font with different letter widths. So the width itself is the
+ * target: the one the line has in the source where the line is untouched,
+ * otherwise the one the editor shows (`measureEditorText` gives the unscaled
+ * width of a line in the editor's font). Returns null for a line whose width
+ * is not known; that line falls back to `textScaleX`.
+ */
+function targetLineWidths(object, lines, { multiline, scaleX, measureEditorText }) {
+  if (!multiline && lines.length === 1 && object.type === "pdfText" && !object.modified && object.sourceW > 0) {
+    return [object.sourceW];
+  }
+  const sourceLines = (object.paragraphLines || []).filter((line) => String(line?.text || "").trim());
+  const keepsSourceLines = sourceLines.length === lines.length
+    && sourceLines.every((line, index) => String(line.text).trim() === lines[index] && line.w > 0);
+  if (keepsSourceLines) return sourceLines.map((line) => line.w);
+  return lines.map((line) => {
+    const width = measureEditorText ? measureEditorText(object, line) * scaleX : NaN;
+    return width > 0 ? width : null;
+  });
+}
+
+async function drawPdfTextObject(pdfPage, object, scale, resolveFont, PDFLib, measureEditorText) {
   const matched = object.type === "pdfText" || Boolean(object.matchedTextStyle);
   const multiline = isMultilineTextObject(object);
   const rotation = rotationOf(object);
@@ -121,14 +149,20 @@ async function drawPdfTextObject(pdfPage, object, scale, resolveFont, PDFLib) {
   const { font, text } = await resolveFont(object, String(object.text));
   // Matched single-line text keeps its explicit breaks only; everything else wraps to the box.
   const wraps = !(matched && !multiline) && !rotated;
-  const lines = wraps
-    ? layoutWrappedText(
+  // Matched text breaks where the editor breaks it; a plain box is wrapped in the font it is exported in.
+  const followsEditor = matched && Boolean(measureEditorText);
+  let lines = text.split("\n");
+  if (wraps && followsEditor) {
+    lines = layoutWrappedText(object, text, Math.max(1, object.w / scaleX), (value) => measureEditorText(object, value));
+  } else if (wraps) {
+    lines = layoutWrappedText(
       object,
       text,
       Math.max(1, object.w * scale - padding * 2) / scaleX,
       (value) => font.widthOfTextAtSize(value, fontSize),
-    )
-    : text.split("\n");
+    );
+  }
+  const targetWidths = matched ? targetLineWidths(object, lines, { multiline, scaleX, measureEditorText }) : [];
 
   const textOptions = {
     size: fontSize,
@@ -145,8 +179,12 @@ async function drawPdfTextObject(pdfPage, object, scale, resolveFont, PDFLib) {
   // cut off. Lines that cannot be wrapped are condensed to fit instead.
   for (const [index, line] of lines.entries()) {
     if (!line) continue;
+    const naturalWidth = font.widthOfTextAtSize(line, fontSize);
     let lineScaleX = scaleX;
-    let measured = font.widthOfTextAtSize(line, fontSize) * scaleX;
+    if (targetWidths[index] && naturalWidth > 0) {
+      lineScaleX = clamp(targetWidths[index] * scale / naturalWidth, MINIMUM_LINE_SCALE, MAXIMUM_LINE_SCALE);
+    }
+    let measured = naturalWidth * lineScaleX;
     if (!wraps && measured > availableWidth * LINE_FIT_TOLERANCE) {
       const condensing = Math.max(MINIMUM_LINE_CONDENSING, availableWidth / measured);
       lineScaleX *= condensing;
@@ -277,12 +315,14 @@ function prepareSanitizedBackground(context, pageObjects, scale, createCanvas) {
 }
 
 /** Draw a page's objects, in paint order, as native PDF content. */
-async function drawNativeEditorObjects({ pdfPage, pageObjects, objects, scale, resolveFont, embedImage, PDFLib }) {
+async function drawNativeEditorObjects({
+  pdfPage, pageObjects, objects, scale, resolveFont, embedImage, PDFLib, measureEditorText,
+}) {
   for (const object of pageObjects) {
     if (object.deleted || object.type === "rowCollapse") continue;
     if (isTextObject(object)) {
       if (!String(object.text ?? "").trim() || isCoveredByLaterOpaqueObject(objects, object)) continue;
-      await drawPdfTextObject(pdfPage, object, scale, resolveFont, PDFLib);
+      await drawPdfTextObject(pdfPage, object, scale, resolveFont, PDFLib, measureEditorText);
     } else if (object.type === "whiteout") {
       pdfPage.drawRectangle({
         x: object.x * scale,
@@ -310,6 +350,15 @@ async function renderTextFreePage(sourcePage, pdfjsLib, createCanvas) {
   ]);
   const viewport = sourcePage.getViewport({ scale: BACKGROUND_SCALE });
   const operatorList = await sourcePage.getOperatorList();
+  // Text of form fields and annotations is not detected as text objects, so
+  // nothing would redraw it: it stays in the picture.
+  const keptText = new Set();
+  let annotationDepth = 0;
+  operatorList.fnArray.forEach((operation, index) => {
+    if (operation === OPS.beginAnnotation) annotationDepth += 1;
+    else if (operation === OPS.endAnnotation) annotationDepth = Math.max(0, annotationDepth - 1);
+    else if (annotationDepth > 0) keptText.add(index);
+  });
   const canvas = createCanvas();
   canvas.width = Math.ceil(viewport.width);
   canvas.height = Math.ceil(viewport.height);
@@ -317,7 +366,7 @@ async function renderTextFreePage(sourcePage, pdfjsLib, createCanvas) {
   await sourcePage.render({
     canvasContext: context,
     viewport,
-    operationsFilter: (index) => !textOperations.has(operatorList.fnArray[index]),
+    operationsFilter: (index) => keptText.has(index) || !textOperations.has(operatorList.fnArray[index]),
   }).promise;
   return { canvas, context };
 }
@@ -355,7 +404,10 @@ async function loadSourceFonts(sourceBytes, pdfDocumentProxy, output, pdfjsLib, 
  * rest, `loadLocalFont({ name, bold, italic })` may supply the installed font
  * of that name and `loadFallbackFont({ family, bold, italic })` a Unicode
  * font of the given kind ("sans" or "serif"); both resolve to font file bytes
- * or null. `onWarning` is called with
+ * or null. `measureEditorText(object, line)` gives the unscaled width, in
+ * editor pixels, of a line of text in the font the editor shows the object
+ * in; with it, edited text comes out exactly as wide as it was shown.
+ * `onWarning` is called with
  * `{ type: "substituted-fonts", substitutions: [{ from, to }] }` when text had
  * to leave its font and `{ type: "unsupported-characters", characters }` when
  * characters had to be replaced.
@@ -375,6 +427,7 @@ export async function buildSanitizedEditablePdf({
   createCanvas = () => document.createElement("canvas"),
   loadLocalFont = null,
   loadFallbackFont = null,
+  measureEditorText = null,
   onProgress = null,
   onWarning = null,
 }) {
@@ -419,6 +472,7 @@ export async function buildSanitizedEditablePdf({
       resolveFont,
       embedImage,
       PDFLib,
+      measureEditorText,
     });
   }
 

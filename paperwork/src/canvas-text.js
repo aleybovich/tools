@@ -3,9 +3,9 @@
  * rendered its text (embedded font, horizontal scaling).
  */
 
-import { cssGenericFamily, fitsStandardFontEncoding } from "../lib/fonts.js";
+import { cssGenericFamily, fitsStandardFontEncoding, genericFontFamily } from "../lib/fonts.js";
 import { isMultilineTextObject, layoutWrappedText } from "../lib/text-layout.js";
-import { missingFontCharacters } from "./document-fonts.js";
+import { fontSource, missingFontCharacters } from "./document-fonts.js";
 import { usesMatchedStyle } from "./object-types.js";
 import { substituteFontFamily } from "./preview-fonts.js";
 import { state } from "./state.js";
@@ -19,35 +19,51 @@ function getMeasuringContext() {
 
 export const horizontalScaleOf = (object) => (Number.isFinite(object.textScaleX) ? object.textScaleX : 1);
 
-/** Whether the export has to draw this text in another font than the one it asks for. */
-function needsSubstituteFont(object) {
-  if (object.fontRawName) return missingFontCharacters(object, state.fontGlyphs).length > 0;
-  return !fitsStandardFontEncoding(object.text);
-}
+/** CSS families that stand for the standard PDF fonts. */
+const STANDARD_CSS_FAMILIES = {
+  sans: ["Helvetica", "Arial"],
+  serif: ["Times New Roman", "Times"],
+  mono: ["Courier New", "Courier"],
+};
+
+const familyList = (families, object) => (
+  `${families.map((family) => `"${family}"`).join(", ")}, ${cssGenericFamily(object)}`
+);
 
 /**
- * CSS `font-family` list for a text object, led by the PDF's embedded font
- * face. The export draws a text block in a single font, so when the text
- * needs a letter its font lacks (the PDF's copy of it, or a standard PDF
- * font faced with non-Western text), the font the export would switch to
- * leads instead.
+ * The CSS `font-family` list and weight to show a text object in.
+ *
+ * Normally that is the PDF's embedded font face, or the family the object
+ * names. The export, however, draws a text block in a single font: when the
+ * text needs a letter its font lacks (the PDF's copy of it, or a standard
+ * PDF font faced with non-Western text), or the font is not one of this
+ * PDF, the whole block goes to the installed font of that name, else to a
+ * standard PDF font, else to a bundled font. The editor shows it that way.
  */
-export function cssFontFamily(object) {
-  const families = [];
-  if (needsSubstituteFont(object)) {
-    const substitute = substituteFontFamily(object);
-    if (substitute) families.push(substitute);
+export function previewFont(object) {
+  const source = fontSource(object, state.fontGlyphs);
+  const text = String(object.text ?? "");
+  if (source !== "other" && !missingFontCharacters(object, state.fontGlyphs).length) {
+    const families = [...(object.fontCssFamily ? [object.fontCssFamily] : []), object.fontFamily || "Arial"];
+    // Embedded faces already contain the bold glyphs; asking for bold would synthesise extra weight.
+    return { family: familyList(families, object), weight: object.usesEmbeddedFont ? 400 : object.fontWeight || 400 };
   }
-  if (object.fontCssFamily) families.push(object.fontCssFamily);
-  families.push(object.fontFamily || "Arial");
-  return `${families.map((family) => `"${family}"`).join(", ")}, ${cssGenericFamily(object)}`;
+  const substitute = substituteFontFamily(object, { bundled: !fitsStandardFontEncoding(text) });
+  const families = [...(substitute ? [substitute] : []), ...STANDARD_CSS_FAMILIES[genericFontFamily(object)]];
+  return { family: familyList(families, object), weight: object.fontWeight || 400 };
 }
 
 /** CSS `font` shorthand for a text object. */
 export function canvasFont(object, fontSize) {
-  // Embedded faces already contain the bold glyphs; asking for bold would synthesise extra weight.
-  const weight = object.usesEmbeddedFont ? 400 : object.fontWeight || 400;
-  return `${object.fontStyle || "normal"} ${weight} ${fontSize}px ${cssFontFamily(object)}`;
+  const { family, weight } = previewFont(object);
+  return `${object.fontStyle || "normal"} ${weight} ${fontSize}px ${family}`;
+}
+
+/** Width in editor pixels of one line of text in the object's font, before its horizontal scaling. */
+export function naturalTextWidth(object, line) {
+  const context = getMeasuringContext();
+  context.font = canvasFont(object, object.fontSize);
+  return context.measureText(line).width;
 }
 
 /** Width in editor pixels of the widest line of `text` in the object's font. */

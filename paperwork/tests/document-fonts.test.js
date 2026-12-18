@@ -7,6 +7,7 @@ import {
   copyTextStyle,
   currentFontId,
   findTextStyleSource,
+  fontSource,
   missingFontCharacters,
 } from "../src/document-fonts.js";
 
@@ -139,13 +140,37 @@ test("a font from elsewhere is identified by its own name", () => {
   assert.equal(currentFontId({ type: "text", fontRawName: "ZZZZZZ+Garamond" }, fonts), "ZZZZZZ+Garamond");
 });
 
+/** A glyph table as `collectSourceGlyphs` builds it, with one glyph per given character. */
+const glyphTable = (characters) => ({
+  glyphs: new Map([...characters].map((character, index) => [character, { code: index + 1, width: 500 }])),
+  compatibility: new Map(),
+  fontCount: 1,
+});
+
 test("letters the PDF's copy of a font lacks are listed once, in order", () => {
-  const fontGlyphs = new Map([["aaaaaa+liberationserif", { glyphs: new Map([["a", {}], ["b", {}], ["c", {}], ["é", {}]]) }]]);
+  const fontGlyphs = new Map([["aaaaaa+liberationserif", glyphTable("abcé")]]);
   assert.deepEqual(missingFontCharacters(pdfText("ab cab é"), fontGlyphs), []);
   assert.deepEqual(missingFontCharacters(pdfText("abЩ dЩ"), fontGlyphs), ["Щ", "d"]);
   // Decomposed input is checked in its composed form.
   assert.deepEqual(missingFontCharacters(pdfText("e\u0301"), fontGlyphs), []);
-  // Standard fonts and fonts that are not in the PDF are not judged.
-  assert.deepEqual(missingFontCharacters({ type: "text", text: "Щ", fontFamily: "Helvetica" }, fontGlyphs), []);
-  assert.deepEqual(missingFontCharacters(pdfText("Щ", { fontRawName: "Other" }), fontGlyphs), []);
+  // Spaces of any kind and invisible characters need no glyph.
+  assert.deepEqual(missingFontCharacters(pdfText("a\u202fb\u200bc"), fontGlyphs), []);
+});
+
+test("standard fonts lack everything outside Western text; fonts from elsewhere are not judged", () => {
+  const fontGlyphs = new Map([["aaaaaa+liberationserif", glyphTable("a")]]);
+  const plain = { type: "text", text: "Привет, café", fontFamily: "Helvetica" };
+  assert.equal(fontSource(plain, fontGlyphs), "standard");
+  assert.deepEqual(missingFontCharacters(plain, fontGlyphs), ["П", "р", "и", "в", "е", "т"]);
+  assert.deepEqual(missingFontCharacters({ ...plain, text: "café 10 €" }, fontGlyphs), []);
+
+  // PDF text switched to a standard font in the Font list.
+  const switched = pdfText("Thị", { fontRawName: "Times-Roman" });
+  assert.equal(fontSource(switched, fontGlyphs), "standard");
+  assert.deepEqual(missingFontCharacters(switched, fontGlyphs), ["ị"]);
+
+  assert.equal(fontSource(pdfText("a"), fontGlyphs), "document");
+  const foreign = pdfText("Щ", { fontRawName: "FreeSerif" });
+  assert.equal(fontSource(foreign, fontGlyphs), "other");
+  assert.deepEqual(missingFontCharacters(foreign, fontGlyphs), []);
 });

@@ -23,11 +23,9 @@
  * Only fonts that end up drawing something are embedded in the output.
  */
 
-import { cleanPdfFontName, genericFontFamily, normalizedFontKey } from "./fonts.js";
+import { cleanPdfFontName, genericFontFamily, installedFontName, isStandardFontName, normalizedFontKey } from "./fonts.js";
 import { createSourceGlyphFont, decodedFontName, fontIdentityKey } from "./source-fonts.js";
 
-/** Shortest font-name key that may be matched by substring rather than exactly. */
-const MIN_FUZZY_KEY_LENGTH = 5;
 const REPLACEMENT_CHARACTER = "?";
 
 const isBold = (object) => Number(object.fontWeight) >= 600;
@@ -35,14 +33,24 @@ const isItalic = (object) => object.fontStyle === "italic" || object.fontStyle =
 /** Whitespace and invisible format characters need no glyph. */
 const needsGlyph = (character) => !/[\s\p{Cf}]/u.test(character);
 
+/** Words in a font name that say nothing about which face of the family it is. */
+const NEUTRAL_NAME_WORDS = /regular|roman|book|normal|psmt|mt|ps/g;
+
+/**
+ * The embedded font file for a font name: the same name, or one that differs
+ * only in neutral words ("ArialMT" for "Arial"). Anything looser would hand
+ * regular text the bold italic face of its family.
+ */
 function findProgramKey(programKeys, requested) {
   if (!requested) return null;
   if (programKeys.includes(requested)) return requested;
-  if (requested.length < MIN_FUZZY_KEY_LENGTH) return null;
-  return programKeys.find((key) => (
-    key.length >= MIN_FUZZY_KEY_LENGTH && (key.includes(requested) || requested.includes(key))
-  )) ?? null;
+  const face = requested.replace(NEUTRAL_NAME_WORDS, "");
+  if (!face) return null;
+  return programKeys.find((key) => key.replace(NEUTRAL_NAME_WORDS, "") === face) ?? null;
 }
+
+/** Text that is not in a font of its own (an added plain box, a table) or names a standard PDF font. */
+const asksForStandardFont = (object) => !object.fontRawName || isStandardFontName(object.fontRawName);
 
 /** The standard PDF font closest to an object's font. */
 function standardFontName(object, PDFLib) {
@@ -145,13 +153,30 @@ const charactersWithout = (supports) => (text) => (
   [...text].filter((character) => needsGlyph(character) && !supports(character))
 );
 
-/** Wrap a PDF-lib font in the interface shared with source-glyph fonts. */
-function pdfLibFont(font, kind) {
+/**
+ * Wrap a PDF-lib font in the interface shared with source-glyph fonts.
+ *
+ * Characters that need no glyph are not checked when a font is chosen, but
+ * PDF-lib cannot draw the ones the font lacks: a standard font throws on a
+ * thin or narrow no-break space, a font file draws its "missing" box. Such
+ * spaces become ordinary spaces and invisible characters are left out;
+ * `hasCharacter` tells which characters the font has.
+ */
+function pdfLibFont(font, kind, hasCharacter) {
+  const hasSpace = hasCharacter(" ");
+  const drawable = (text) => {
+    let result = "";
+    for (const character of text) {
+      if (needsGlyph(character) || hasCharacter(character)) result += character;
+      else if (hasSpace && /\s/u.test(character)) result += " ";
+    }
+    return result;
+  };
   return {
     name: font.name,
     kind,
-    widthOfTextAtSize: (text, size) => font.widthOfTextAtSize(text, size),
-    drawText: (pdfPage, text, options) => pdfPage.drawText(text, { ...options, font }),
+    widthOfTextAtSize: (text, size) => font.widthOfTextAtSize(drawable(text), size),
+    drawText: (pdfPage, text, options) => pdfPage.drawText(drawable(text), { ...options, font }),
   };
 }
 
@@ -222,13 +247,14 @@ export function createExportFontResolver({
         return false;
       }
     });
+    const hasCharacter = (character) => characterSet.has(character.codePointAt(0));
     let embedded = null;
     return {
       kind,
       unsupportedCharacters: charactersWithout(supports),
       use: () => (embedded ??= output
         .embedFont(bytes, { subset: false, features: NO_GLYPH_SUBSTITUTION })
-        .then((font) => pdfLibFont(font, kind))),
+        .then((font) => pdfLibFont(font, kind, hasCharacter))),
     };
   };
 
@@ -243,7 +269,7 @@ export function createExportFontResolver({
         return false;
       }
     });
-    const exportFont = pdfLibFont(font, "standard");
+    const exportFont = pdfLibFont(font, "standard", supports);
     return { kind: "standard", unsupportedCharacters: charactersWithout(supports), use: async () => exportFont };
   };
 
@@ -259,6 +285,7 @@ export function createExportFontResolver({
       dictionary: entry.dictionary,
       bytesPerCode: entry.bytesPerCode,
       glyphs: table.glyphs,
+      compatibility: table.compatibility,
       name: cleanPdfFontName(decodedFontName(entry.dictionary, PDFLib)) || identity,
     });
     return { kind: "source", unsupportedCharacters: font.unsupportedCharacters, use: async () => font };
@@ -283,26 +310,28 @@ export function createExportFontResolver({
     const identity = fontIdentityKey(rawName);
     if (identity) list.push(() => cached(`source:${identity}`, () => sourceFont(identity)));
 
-    const programKey = findProgramKey(programKeys, normalizedFontKey(rawName || object.fontFamily || ""));
+    // Only text in a font of the document may use a font file of the document.
+    const programKey = rawName ? findProgramKey(programKeys, normalizedFontKey(rawName)) : null;
     if (programKey) {
-      list.push(() => cached(`embedded:${programKey}`, () => (
+      list.push(() => cached(`embedded:${programKey}:${identity}`, () => (
         customFont(programs.get(programKey), "embedded", (program) => isTrustworthyProgram(program, identity))
       )));
     }
 
     const standardName = standardFontName(object, PDFLib);
     const standard = () => cached(`standard:${standardName}`, () => standardFont(standardName));
-    // Text that is not in a font of the document asks for a standard font; take that at its word.
-    if (!rawName) list.push(standard);
+    // Text that asks for a standard font gets it wherever that font can draw the text.
+    const standardFirst = asksForStandardFont(object);
+    if (standardFirst) list.push(standard);
 
-    const localName = cleanPdfFontName(rawName) || object.fontFamily || "";
+    const localName = installedFontName(rawName || object.fontFamily || "");
     if (loadLocalFont && localName) {
       list.push(() => cached(`local:${normalizedFontKey(localName)}:${variant}`, async () => {
         const bytes = await loadLocalFont({ name: localName, bold, italic });
         return bytes ? customFont(bytes, "local") : null;
       }));
     }
-    if (rawName) list.push(standard);
+    if (!standardFirst) list.push(standard);
 
     if (loadFallbackFont) {
       const family = genericFontFamily(object) === "serif" ? "serif" : "sans";
@@ -315,14 +344,16 @@ export function createExportFontResolver({
   };
 
   /**
-   * Note that text set in a font of the source document is being drawn in a
-   * different typeface. The installed copy of the same font does not count.
+   * Note that text is being drawn in a different typeface than it asks for.
+   * The installed copy of the same font does not count, nor does the
+   * standard font standing in for itself.
    */
   const reportSubstitution = (object, font) => {
     if (font.kind === "source" || font.kind === "embedded" || font.kind === "local") return;
-    if (!dictionaries.has(fontIdentityKey(object.fontRawName))) return;
-    const from = cleanPdfFontName(object.fontRawName);
+    if (font.kind === "standard" && asksForStandardFont(object)) return;
+    const from = cleanPdfFontName(object.fontRawName) || object.fontFamily || "";
     const to = font.name;
+    if (!from) return;
     if (normalizedFontKey(from) === normalizedFontKey(to)) return;
     const key = `${from} -> ${to}`;
     if (substitutions.has(key)) return;

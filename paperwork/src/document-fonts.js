@@ -4,8 +4,8 @@
  * with, taken from the text around it.
  */
 
-import { genericFontFamily } from "../lib/fonts.js";
-import { fontIdentityKey } from "../lib/source-fonts.js";
+import { fitsStandardFontEncoding, genericFontFamily, isStandardFontName } from "../lib/fonts.js";
+import { createGlyphMatcher, fontIdentityKey } from "../lib/source-fonts.js";
 import { isRotatedText, isTextObject } from "./object-types.js";
 import { readableFontName } from "./pdf/fonts.js";
 
@@ -160,18 +160,45 @@ export function applyFontChoice(object, fontId, { fonts, fontFaces }) {
   return true;
 }
 
+/** Glyph table (from `collectSourceGlyphs`) -> its matcher. */
+const glyphMatchers = new WeakMap();
+
+function glyphMatcherFor(table) {
+  if (!glyphMatchers.has(table)) glyphMatchers.set(table, createGlyphMatcher(table));
+  return glyphMatchers.get(table);
+}
+
 /**
- * The characters of a text object that the PDF's copy of its font has no
- * glyph for, in order of appearance. `fontGlyphs` comes from
- * `collectSourceGlyphs`. Empty for standard fonts and fonts not in the PDF.
+ * Where a text object's font comes from: "document" for a font of the open
+ * PDF, "standard" for a standard PDF font (an added plain box, or text set
+ * in Helvetica, Times, or Courier), "other" for a font from elsewhere, such
+ * as a style pasted from another document. `fontGlyphs` comes from
+ * `collectSourceGlyphs`.
+ */
+export function fontSource(object, fontGlyphs) {
+  if (object.fontRawName && fontGlyphs.has(fontIdentityKey(object.fontRawName))) return "document";
+  return !object.fontRawName || isStandardFontName(object.fontRawName) ? "standard" : "other";
+}
+
+/**
+ * The characters of a text object that its font cannot draw, in order of
+ * appearance: letters the PDF's copy of a document font has no glyph for, or
+ * letters outside the Western set of the standard fonts. The export moves
+ * such a block to another font. Empty for fonts from elsewhere, which cannot
+ * be judged.
  */
 export function missingFontCharacters(object, fontGlyphs) {
-  const glyphs = fontGlyphs.get(fontIdentityKey(object.fontRawName))?.glyphs;
-  if (!glyphs) return [];
+  const source = fontSource(object, fontGlyphs);
+  if (source === "other") return [];
+  const matchGlyphs = source === "document" ? glyphMatcherFor(fontGlyphs.get(fontIdentityKey(object.fontRawName))) : null;
   const missingIn = (text) => {
     const missing = new Set();
-    for (const character of text) {
-      if (!/[\s\p{Cf}]/u.test(character) && !glyphs.has(character)) missing.add(character);
+    if (matchGlyphs) {
+      matchGlyphs(text, (character) => missing.add(character));
+    } else {
+      for (const character of text) {
+        if (!fitsStandardFontEncoding(character)) missing.add(character);
+      }
     }
     return [...missing];
   };

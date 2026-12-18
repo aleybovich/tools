@@ -1,7 +1,9 @@
 /** Export the edited document as a sanitized PDF download. */
 
 import { buildSanitizedEditablePdf } from "../lib/export-pdf.js";
+import { naturalTextWidth } from "./canvas-text.js";
 import { EDIT_MAP_FILE } from "./constants.js";
+import { cloneData } from "./history.js";
 import { createLocalFontLoader } from "./local-fonts.js";
 import { buildEditMap } from "./pdf/edit-map.js";
 import { pdfjsLib } from "./pdf/pdfjs.js";
@@ -53,16 +55,18 @@ export async function exportPdf() {
     throw new Error("This source is already flattened and needs OCR before editable export");
   }
 
+  // The export takes a while and the editor stays usable: work on the document as it is now.
+  const objects = cloneData(state.objects);
   // Ask for installed fonts now, while the click that started the export still counts as a user gesture.
-  const loadLocalFont = createLocalFontLoader(state.objects.some(mayNeedNewGlyphs));
+  const loadLocalFont = createLocalFontLoader(objects.some(mayNeedNewGlyphs));
   let unsupportedCharacters = [];
   let substitutedFonts = [];
   const bytes = await buildSanitizedEditablePdf({
     sourceBytes: state.pdfBytes,
     pdfDocumentProxy: state.pdfDoc,
     pages: state.pages,
-    objects: state.objects,
-    editMap: buildEditMap(state.objects, state.pages),
+    objects,
+    editMap: buildEditMap(objects, state.pages),
     editMapFilename: EDIT_MAP_FILE,
     pdfjsLib,
     PDFLib,
@@ -71,6 +75,7 @@ export async function exportPdf() {
     producer: "Paperwork client-side PDF editor",
     loadLocalFont,
     loadFallbackFont,
+    measureEditorText: naturalTextWidth,
     onWarning: (warning) => {
       if (warning.type === "unsupported-characters") unsupportedCharacters = warning.characters;
       if (warning.type === "substituted-fonts") substitutedFonts = warning.substitutions;

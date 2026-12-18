@@ -1,10 +1,11 @@
 /** Entry point: wires the DOM to the editor modules. */
 
+import { previewFont } from "./canvas-text.js";
 import { deleteObject } from "./commands.js";
 import { exportPdf } from "./export.js";
 import { redo, undo } from "./history.js";
 import { loadPdf, PasswordProtectedError } from "./pdf/loader.js";
-import { onSubstituteFontLoaded, substituteFontFamily } from "./preview-fonts.js";
+import { onSubstituteFontLoaded } from "./preview-fonts.js";
 import { InvalidProjectError, openProject, saveProject } from "./project.js";
 import { notify, select, selectedObject, state, subscribe } from "./state.js";
 import { $ } from "./utils/dom.js";
@@ -44,14 +45,23 @@ onSubstituteFontLoaded((family) => {
   if ($(".object.editing")) return;
   for (const object of state.objects) {
     const redrawn = object.type === "text" || (object.type === "pdfText" && object.modified);
-    if (redrawn && !object.deleted && substituteFontFamily(object) === family) fitTextBox(object);
+    if (redrawn && !object.deleted && previewFont(object).family.includes(`"${family}"`)) fitTextBox(object);
   }
   notify({ objects: true });
 });
 
 const isPdfFile = (file) => file.type === "application/pdf" || /\.pdf$/i.test(file.name);
 
+/** An export reads the open document for a while; another one must not replace it meanwhile. */
+let exporting = false;
+
+function refuseWhileExporting() {
+  if (exporting) toast("Wait for the export to finish before opening another document");
+  return exporting;
+}
+
 async function openPdfFile(file) {
+  if (refuseWhileExporting()) return;
   toast("Opening PDF...");
   try {
     const bytes = new Uint8Array(await file.arrayBuffer());
@@ -68,6 +78,7 @@ async function openPdfFile(file) {
 }
 
 async function openProjectFile(file) {
+  if (refuseWhileExporting()) return;
   toast("Opening project...");
   try {
     await openProject(file);
@@ -95,17 +106,18 @@ function onSaveProject() {
 }
 
 async function onExport() {
-  if (!state.pdfBytes) return;
+  if (!state.pdfBytes || exporting) return;
   const button = $("#exportBtn");
   toast("Building sanitized editable PDF...");
   button.disabled = true;
+  exporting = true;
   try {
     const { unsupportedCharacters, substitutedFonts } = await exportPdf();
     if (unsupportedCharacters.length) {
       toast(`Exported, but no font could draw: ${unsupportedCharacters.slice(0, 12).join(" ")} (shown as ?)`);
     } else if (substitutedFonts.length) {
       const list = substitutedFonts.slice(0, 3).map(({ from, to }) => `${from} → ${to}`).join("; ");
-      toast(`Exported. Some edited text needed letters its PDF font does not contain: ${list}`);
+      toast(`Exported. Some text could not keep its font: ${list}`);
     } else {
       toast("Sanitized editable PDF exported");
     }
@@ -113,6 +125,7 @@ async function onExport() {
     console.error(error);
     toast(error?.message || "Export failed");
   } finally {
+    exporting = false;
     button.disabled = !state.pdfDoc;
   }
 }

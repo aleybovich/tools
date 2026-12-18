@@ -2,7 +2,7 @@
 
 import { applyRowCollapse } from "../../lib/row-collapse.js";
 import { isMultilineTextObject } from "../../lib/text-layout.js";
-import { cssFontFamily } from "../canvas-text.js";
+import { previewFont } from "../canvas-text.js";
 import {
   describeObject,
   isImportedGraphic,
@@ -95,14 +95,15 @@ function objectTooltip(object) {
 
 function applyTextAppearance(element, object, multiline) {
   element.textContent = object.text;
+  const font = previewFont(object);
   let lineHeight = "1.2";
   if (multiline) lineHeight = `${Number(object.lineHeight) || object.fontSize * 1.2}px`;
   else if (object.type === "pdfText") lineHeight = "normal";
   Object.assign(element.style, {
     fontSize: `${object.fontSize}px`,
     color: object.color,
-    fontFamily: cssFontFamily(object),
-    fontWeight: object.usesEmbeddedFont ? "400" : String(object.fontWeight || 400),
+    fontFamily: font.family,
+    fontWeight: String(font.weight),
     fontStyle: object.fontStyle || "normal",
     textAlign: object.align,
     lineHeight,

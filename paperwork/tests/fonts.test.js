@@ -1,8 +1,14 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 
-import { fitsStandardFontEncoding, genericFontFamily, normalizedFontKey } from "../lib/fonts.js";
-import { createSourceGlyphFont, fontIdentityKey } from "../lib/source-fonts.js";
+import {
+  fitsStandardFontEncoding,
+  genericFontFamily,
+  installedFontName,
+  isStandardFontName,
+  normalizedFontKey,
+} from "../lib/fonts.js";
+import { createGlyphMatcher, createSourceGlyphFont, fontIdentityKey } from "../lib/source-fonts.js";
 import { findLocalFont } from "../src/local-fonts.js";
 import { installedFontNames } from "../src/preview-fonts.js";
 
@@ -23,7 +29,7 @@ function fakePdfLib() {
   };
 }
 
-function sourceFont(glyphs, bytesPerCode = 1) {
+function sourceFont(glyphs, bytesPerCode = 1, compatibility = {}) {
   const copies = [];
   const font = createSourceGlyphFont({
     output: { context: { register: (object) => ({ ref: object }), obj: (value) => value } },
@@ -32,6 +38,7 @@ function sourceFont(glyphs, bytesPerCode = 1) {
     dictionary: { name: "source font dictionary" },
     bytesPerCode,
     glyphs: new Map(Object.entries(glyphs)),
+    compatibility: new Map(Object.entries(compatibility)),
     name: "Test",
   });
   return { font, copies };
@@ -133,6 +140,11 @@ test("installed fonts are matched by PostScript name, full name, then family and
   assert.equal(find("TimesNewRoman,Italic", false, true), "TimesNewRomanPS-ItalicMT");
   assert.equal(find("Arial", true), "Arial-BoldMT");
   assert.equal(find("Arial", true, true), null);
+  // A face filed under "Regular" whose name the PDF treats as bold is still that face.
+  fonts.push({ postscriptName: "Arial-Black", fullName: "Arial Black", family: "Arial Black", style: "Regular" });
+  assert.equal(find("Arial-Black", true), "Arial-Black");
+  // ...but a styled match is preferred over the bare PostScript name.
+  assert.equal(find("ArialMT", true), "Arial-BoldMT");
   assert.equal(find("Calibri"), null);
   assert.equal(find(""), null);
 });
@@ -148,5 +160,53 @@ test("a PDF font name is looked up among installed fonts under its usual spellin
   assert.deepEqual(installedFontNames("ABCDEF+LiberationSerif-Bold"), ["LiberationSerif-Bold", "Liberation Serif Bold"]);
   assert.deepEqual(installedFontNames("Arial,Bold"), ["Arial,Bold", "Arial-Bold", "Arial Bold"]);
   assert.deepEqual(installedFontNames("Times New Roman"), ["Times New Roman"]);
+  assert.deepEqual(installedFontNames("Times-Roman", { bold: true }), ["Times New Roman Bold", "Times New Roman"]);
+  assert.deepEqual(installedFontNames("Arial-BoldMT", { bold: true }), ["Arial-BoldMT", "Arial Bold MT"]);
   assert.deepEqual(installedFontNames(""), []);
+});
+
+test("standard PDF font names are recognised and mapped to what is installed", () => {
+  assert.equal(isStandardFontName("Helvetica"), true);
+  assert.equal(isStandardFontName("ABCDEF+Times-BoldItalic"), true);
+  assert.equal(isStandardFontName("Courier-Oblique"), true);
+  assert.equal(isStandardFontName("Times New Roman"), false);
+  assert.equal(isStandardFontName("HelveticaNeue-Bold"), false);
+  assert.equal(installedFontName("Times-Roman"), "Times New Roman");
+  assert.equal(installedFontName("Courier"), "Courier New");
+  assert.equal(installedFontName("ABCDEF+LiberationSerif-Bold"), "LiberationSerif-Bold");
+});
+
+test("a glyph's compatibility spelling never takes over other text", () => {
+  // "№" spells out as "No" and "™" as "TM"; both used to replace those letters everywhere.
+  const glyphs = { N: { code: 1, width: 700 }, o: { code: 2, width: 500 }, "№": { code: 3, width: 900 }, k: { code: 4, width: 500 } };
+  const { font } = sourceFont(glyphs, 1, { No: glyphs["№"] });
+  const page = fakePage();
+  font.drawText(page, "№ Nok", { size: 10, color: "black" });
+  assert.deepEqual(page.operators.find((operator) => operator.name === "TJ").args, [["<03>", -260, "<010204>"]]);
+  assert.equal(font.widthOfTextAtSize("No", 10), 12);
+});
+
+test("a ligature glyph draws letters the font never painted on their own", () => {
+  const ligature = { code: 9, width: 550 };
+  const match = createGlyphMatcher({
+    glyphs: new Map(Object.entries({ f: { code: 1, width: 300 }, a: { code: 2, width: 500 }, "ﬁ": ligature, "ﬃ": { code: 8, width: 800 } })),
+    compatibility: new Map(Object.entries({ fi: ligature, ffi: { code: 8, width: 800 } })),
+  });
+  const codes = (text) => {
+    const missing = [];
+    return [match(text, (character) => missing.push(character)).map((glyph) => glyph?.code ?? null), missing];
+  };
+  assert.deepEqual(codes("fa"), [[1, 2], []]);
+  assert.deepEqual(codes("afia"), [[2, 9, 2], []]);
+  assert.deepEqual(codes("affia"), [[2, 1, 9, 2], []]);
+  assert.deepEqual(codes("aﬃa"), [[2, 8, 2], []]);
+  assert.deepEqual(codes("ai"), [[2], ["i"]]);
+});
+
+test("invisible characters and odd spaces need no glyph in a source font", () => {
+  const { font } = sourceFont({ a: { code: 65, width: 500 } });
+  assert.deepEqual(font.unsupportedCharacters("a\u200ba\u2009a\u202fa"), []);
+  const page = fakePage();
+  font.drawText(page, "a\u200ba\u2009a", { size: 10, color: "black" });
+  assert.deepEqual(page.operators.find((operator) => operator.name === "TJ").args, [["<4141>", -260, "<41>"]]);
 });

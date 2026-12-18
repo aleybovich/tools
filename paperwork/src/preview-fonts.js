@@ -7,13 +7,14 @@
  * way, so such text looks, and measures, like the exported result instead of
  * like the browser's default font.
  *
- * This follows the common case, a PDF that embeds only the letters it used.
- * Where the export finds the letters elsewhere (a completely embedded font,
- * or a standard PDF font when no installed font matches), the preview can
- * differ from it in typeface.
+ * This follows the export's order of fonts as far as the editor can know it.
+ * It cannot tell that the PDF embeds a font completely (the export then
+ * keeps that font), nor that an installed font is one the export refuses (a
+ * font collection, or a licence that forbids embedding); the preview differs
+ * from the export in typeface there.
  */
 
-import { cleanPdfFontName, genericFontFamily, normalizedFontKey } from "../lib/fonts.js";
+import { genericFontFamily, installedFontName, normalizedFontKey } from "../lib/fonts.js";
 
 const FAMILY_PREFIX = "paperwork-substitute-";
 
@@ -37,13 +38,18 @@ export function fallbackFontUrl({ family, bold, italic }) {
 /**
  * Names an installed font may go by, given the name a PDF records for it:
  * the PostScript name as it is, and the spelled-out full name
- * ("LiberationSerif-Bold" -> "Liberation Serif Bold").
+ * ("LiberationSerif-Bold" -> "Liberation Serif Bold"). A name that does not
+ * say so itself gets the wanted style appended ("Times New Roman Bold").
  */
-export function installedFontNames(pdfFontName) {
-  const name = cleanPdfFontName(pdfFontName).replace(/["\\]/g, "");
+export function installedFontNames(fontName, { bold = false, italic = false } = {}) {
+  const name = installedFontName(fontName).replace(/["\\]/g, "");
   if (!name) return [];
   const spelledOut = name.replace(/[-,_]+/g, " ").replace(/([a-z])([A-Z])/g, "$1 $2").trim();
-  return [...new Set([name, name.replace(/,/g, "-"), spelledOut])];
+  const names = [name, name.replace(/,/g, "-"), spelledOut];
+  const style = [bold && !/bold|black|heavy/i.test(name) ? "Bold" : "", italic && !/italic|oblique/i.test(name) ? "Italic" : ""]
+    .filter(Boolean).join(" ");
+  if (style) names.unshift(`${spelledOut} ${style}`);
+  return [...new Set(names)];
 }
 
 /** Call `callback` each time a substitute font becomes available, so text can be measured again. */
@@ -57,25 +63,48 @@ export function onSubstituteFontLoaded(callback) {
  */
 const NEVER_EMBEDDED = /^helvetica$/i;
 
+/** Whether the user has refused access to installed fonts; the export then cannot use them. */
+let installedFontsRefused = false;
+if (typeof navigator !== "undefined") {
+  navigator.permissions?.query({ name: "local-fonts" }).then((status) => {
+    const update = () => { installedFontsRefused = status.state === "denied"; };
+    update();
+    status.addEventListener("change", update);
+  }).catch(() => {});
+}
+
+/** Installed fonts are only an option where the export can read them too. */
+const canReadInstalledFonts = () => typeof window.queryLocalFonts === "function" && !installedFontsRefused;
+
 /**
- * The CSS family that stands in for a text object's font when that lacks
- * letters, registered on first use; null where fonts cannot be registered.
- * The browser loads the font once some text uses the family.
+ * The CSS family that shows a text object in the font the export moves it
+ * to, registered on first use: the installed font of that name, then, with
+ * `bundled`, the bundled font. `bundled` is for text the standard PDF fonts
+ * cannot draw; Western text ends at a standard font instead, which needs no
+ * substitute here. Null when there is nothing to register. The browser loads
+ * the font once some text uses the family.
  */
-export function substituteFontFamily(object) {
-  const fontName = cleanPdfFontName(object.fontRawName) || object.fontFamily || "";
+export function substituteFontFamily(object, { bundled }) {
+  const fontName = installedFontName(object.fontRawName || object.fontFamily || "");
   if (!fontName || typeof FontFace !== "function" || typeof document === "undefined") return null;
   const bold = isBoldText(object);
   const italic = isItalicText(object);
-  const family = `${FAMILY_PREFIX}${normalizedFontKey(fontName)}-${bold ? "bold" : "regular"}${italic ? "-italic" : ""}`;
-  if (registered.has(family)) return family;
-
-  // Installed fonts are only an option where the export can read them too.
-  const installed = typeof window.queryLocalFonts === "function" && !NEVER_EMBEDDED.test(fontName)
-    ? installedFontNames(fontName).map((name) => `local("${name}")`)
+  const installed = canReadInstalledFonts() && !NEVER_EMBEDDED.test(fontName)
+    ? installedFontNames(fontName, { bold, italic }).map((name) => `local("${name}")`)
     : [];
   const kind = genericFontFamily(object) === "serif" ? "serif" : "sans";
-  const sources = [...installed, `url("${fallbackFontUrl({ family: kind, bold, italic })}")`];
+  const sources = [...installed, ...(bundled ? [`url("${fallbackFontUrl({ family: kind, bold, italic })}")`] : [])];
+  if (!sources.length) return null;
+
+  const family = [
+    `${FAMILY_PREFIX}${normalizedFontKey(fontName)}`,
+    bold ? "bold" : "regular",
+    ...(italic ? ["italic"] : []),
+    ...(installed.length ? ["installed"] : []),
+    ...(bundled ? [kind] : []),
+  ].join("-");
+  if (registered.has(family)) return family;
+
   // Declared with its real weight and slant so the browser never fakes either on top.
   const face = new FontFace(family, sources.join(", "), {
     weight: bold ? "700" : "400",
