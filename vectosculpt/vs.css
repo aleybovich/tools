@@ -67,15 +67,31 @@
             stroke-width: 1px !important;
             fill-opacity: 0.25 !important;
         }
-        /* Dashed outline that hugs the selected shape, drawn on top. It stands still on purpose:
-           an endless dash animation made the browser repaint the whole drawing every frame for
-           as long as anything was selected. */
+        /* Dashed outline that hugs the selected shape, drawn on top. */
         .selection-outline {
             fill: none;
             stroke: #10b981;
             stroke-width: calc(var(--vk, 1) * 2px);
             stroke-dasharray: calc(var(--vk, 1) * 6px) calc(var(--vk, 1) * 4px);
             pointer-events: none;
+        }
+        /* Marching ants for small selections (vs.js adds .marching). The dashes jump a quarter
+           of their period four times a second instead of gliding: a smooth dash-offset animation
+           repaints the whole drawing every frame, which on a large file cost over a second of
+           main-thread work every 3 s. Stepped, one outline costs about a tenth of that. Large
+           selections stay still, since each outline is restyled on every step. */
+        .selection-outline.marching {
+            animation: selection-march 1s steps(4) infinite;
+        }
+        @keyframes selection-march {
+            to {
+                stroke-dashoffset: calc(var(--vk, 1) * -10px);
+            }
+        }
+        @media (prefers-reduced-motion: reduce) {
+            .selection-outline.marching {
+                animation: none;
+            }
         }
         /* Radius + stroke-width follow --vk (= 1/zoom, set in JS) so a handle stays a constant
            few px on screen at any zoom, and zooming restyles handles instead of rebuilding them.

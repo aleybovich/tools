@@ -25,14 +25,49 @@ async function handleBox(locator) {
   return { cx: b.x + b.width / 2, cy: b.y + b.height / 2, w: b.width };
 }
 
-test('the selection outline stands still (no endless animation repainting the drawing)', async ({ page }) => {
+test('a single selection gets stepped marching ants, not a smooth animation', async ({ page }) => {
   await H.drawRect(page, 150, 150, 300, 250);
   const outline = page.locator('#handles-overlay .selection-outline');
   await expect(outline).toHaveCount(1);
-  expect(await outline.evaluate((el) => getComputedStyle(el).animationName)).toBe('none');
-  expect(await outline.evaluate((el) => el.getAnimations().length)).toBe(0);
-  // Still a dashed outline.
+  // Stepped, so the dashes jump a few times a second instead of repainting every frame.
+  expect(await outline.evaluate((el) => el.getAnimations().length)).toBe(1);
+  expect(await outline.evaluate((el) => getComputedStyle(el).animationTimingFunction)).toMatch(/^steps\(/);
+  // And the dashes really move.
+  const offsets = new Set();
+  for (let i = 0; i < 6; i++) {
+    offsets.add(await outline.evaluate((el) => getComputedStyle(el).strokeDashoffset));
+    await page.waitForTimeout(150);
+  }
+  expect(offsets.size).toBeGreaterThan(1);
   expect(await outline.evaluate((el) => getComputedStyle(el).strokeDasharray)).not.toBe('none');
+});
+
+test('small multi-selections march; large ones stand still', async ({ page }) => {
+  // 13 small squares: one more than the marching limit.
+  const cells = [];
+  for (let r = 0; r < 3; r++) for (let c = 0; c < 5; c++) if (cells.length < 13) cells.push([60 + c * 80, 60 + r * 80]);
+  for (const [x, y] of cells) await H.drawRect(page, x, y, x + 40, y + 40);
+  await H.clickAt(page, 480, 480); // empty artboard: deselect
+  const outlines = page.locator('#handles-overlay .selection-outline');
+  const animated = () => page.$$eval('#handles-overlay .selection-outline', (els) => els.filter((el) => el.getAnimations().length).length);
+
+  // Two of them: both march.
+  await H.marquee(page, 50, 50, 190, 110);
+  await expect(outlines).toHaveCount(2);
+  expect(await animated()).toBe(2);
+
+  // All 13: none march.
+  await H.marquee(page, 50, 50, 470, 290);
+  await expect(outlines).toHaveCount(13);
+  expect(await animated()).toBe(0);
+});
+
+test('marching ants respect reduced motion', async ({ page }) => {
+  await page.emulateMedia({ reducedMotion: 'reduce' });
+  await H.drawRect(page, 150, 150, 300, 250);
+  const outline = page.locator('#handles-overlay .selection-outline');
+  await expect(outline).toHaveCount(1);
+  expect(await outline.evaluate((el) => el.getAnimations().length)).toBe(0);
 });
 
 test('holding an arrow key is one undo step; separate presses are separate steps', async ({ page }) => {

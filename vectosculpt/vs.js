@@ -218,7 +218,7 @@
     // large one, once for each of these names as it first appeared (first click, first node
     // handle, first snap...). Showing it the names the editor adds from script now, while the
     // page is still empty, gets that over with. The probe element is removed again at once.
-    const SCRIPT_ONLY_CLASSES = 'canvas-selected selection-outline node-handle selected-node control-handle control-line ' +
+    const SCRIPT_ONLY_CLASSES = 'canvas-selected selection-outline marching node-handle selected-node control-handle control-line ' +
         'arc-handle segment-selected snap-indicator multi-frame canvas-frame canvas-handle drawing-indicator drawing-preview-line ' +
         'outline-mode saved-card group group-hover:opacity-100 object-contain max-h-full max-w-full h-32 w-6 px-2.5 top-1.5 right-1.5 ' +
         'opacity-100 bg-cyan-400/10 bg-cyan-500/5 bg-emerald-500/5 bg-violet-500/5 bg-red-600/90 hover:bg-red-500 border-cyan-400 ' +
@@ -2245,8 +2245,9 @@
         // Per-element dashed outlines (so each selected shape keeps its real stroke visible)
         const frag = document.createDocumentFragment();
         const S = svgMatrices();
+        const march = selection.length <= MARCH_MAX;
         selection.forEach(el => {
-            const o = buildOutlineShape(el);
+            const o = buildOutlineShape(el, march);
             if (!o) return;
             const g = createNS('g');
             const place = overlayPlacement(el, S);
@@ -2529,9 +2530,13 @@
         }
     }
 
+    // Selections up to this size get marching-ant outlines; bigger ones stay still, because
+    // every animated outline is restyled on each step (1,230 of them cost ~2.4 s per 3 s).
+    const MARCH_MAX = 12;
+
     // A dashed copy of a shape's geometry, drawn on the overlay so the element's
     // real stroke stays fully visible while it's selected.
-    function buildOutlineShape(el) {
+    function buildOutlineShape(el, march) {
         let o;
         switch (el.tagName) {
             case 'path':    o = createNS('path');    o.setAttribute('d', el.getAttribute('d') || ''); break;
@@ -2541,7 +2546,7 @@
             case 'line':    o = createNS('line');    ['x1','y1','x2','y2'].forEach(a => o.setAttribute(a, el.getAttribute(a) || 0)); break;
             default: return null;
         }
-        o.setAttribute('class', 'selection-outline');
+        o.setAttribute('class', march ? 'selection-outline marching' : 'selection-outline');
         return o;
     }
 
@@ -2600,7 +2605,7 @@
         const shown = (x, y) => !cull || (x >= cull.x0 && x <= cull.x1 && y >= cull.y0 && y <= cull.y1);
 
         // Dashed selection outline first, so handles/controls render on top of it
-        const outline = buildOutlineShape(selectedPath);
+        const outline = buildOutlineShape(selectedPath, true);
         if (outline) { g.appendChild(outline); outlineDom = outline; }
 
         // Handles live in the (CSS-scaled) canvas, so every size is divided by the zoom level

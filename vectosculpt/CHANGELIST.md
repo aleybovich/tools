@@ -1,5 +1,15 @@
 # Changelog
 
+## v2.2.6
+
+### Improvements
+
+- **Marching ants are back.** The dashed outline around a selected shape moves
+  again, stepping forward a few times a second. It runs for a single shape and
+  for selections of up to 12; bigger selections keep a still outline so large
+  drawings stay smooth, and it stays still if your system asks for reduced
+  motion.
+
 ## v2.2.5
 
 ### Fixes
