@@ -330,19 +330,47 @@
     // =============================================================
     const PARAM_COUNTS = { M:2, L:2, H:1, V:1, C:6, S:4, Q:4, T:2, A:7, Z:0 };
 
+    // A scanner rather than a tokenising regex, because path data is not regular: the two
+    // flags of an arc are single characters ("0"/"1") that need no separator, so minified
+    // files write "a5 5 0 0110 0" for flags 0,1 then x=10. Numbers may also run together
+    // ("1.5.5", "4-1"), carry a sign or an exponent.
+    const PATH_NUMBER = /[+-]?(?:\d+\.?\d*|\.\d+)(?:[eE][+-]?\d+)?/y;
     function parsePath(d) {
-        const tokens = (d || '').match(/([MmLlHhVvCcSsQqTtAaZz])|(-?\d*\.?\d+(?:[eE][-+]?\d+)?)/g) || [];
+        const src = d || '', n = src.length;
         const cmds = [];
         let i = 0, cur = null;
-        while (i < tokens.length) {
-            if (/[A-Za-z]/.test(tokens[i])) { cur = tokens[i]; i++; }
-            if (cur == null) { i++; continue; }
+        const skipSeparators = () => { while (i < n) { const ch = src.charCodeAt(i); if (ch === 32 || ch === 44 || (ch >= 9 && ch <= 13)) i++; else break; } };
+        const readNumber = () => {
+            skipSeparators();
+            PATH_NUMBER.lastIndex = i;
+            const m = PATH_NUMBER.exec(src);
+            if (!m) return null;
+            i = PATH_NUMBER.lastIndex;
+            return parseFloat(m[0]);
+        };
+        const readFlag = () => {
+            skipSeparators();
+            const ch = src[i];
+            if (ch !== '0' && ch !== '1') return null;
+            i++;
+            return ch === '1' ? 1 : 0;
+        };
+        while (true) {
+            skipSeparators();
+            if (i >= n) break;
+            const ch = src[i];
+            if (PARAM_COUNTS[ch.toUpperCase()] !== undefined) { cur = ch; i++; }
+            else if (cur == null || !/[\d.+-]/.test(ch)) { i++; continue; }   // stray character → skip it
             const up = cur.toUpperCase();
             const count = PARAM_COUNTS[up];
             if (count === 0) { cmds.push({ type: cur, args: [] }); cur = null; continue; }
             const args = [];
-            for (let k = 0; k < count && i < tokens.length; k++) { args.push(parseFloat(tokens[i])); i++; }
-            if (args.length < count) break;
+            for (let k = 0; k < count; k++) {
+                const v = (up === 'A' && (k === 3 || k === 4)) ? readFlag() : readNumber();
+                if (v === null) break;
+                args.push(v);
+            }
+            if (args.length < count) break;          // truncated / malformed → keep what parsed so far
             cmds.push({ type: cur, args });
             if (up === 'M') cur = (cur === 'M') ? 'L' : 'l'; // implicit lineto after moveto
         }
@@ -435,9 +463,41 @@
         return out;
     }
 
-    function serializePath(cmds) {
+    // Path data is written with a precision that fits the DRAWING, not a fixed two decimals:
+    // about 1/10,000 of the artboard's larger side, measured in the path's own units. On a
+    // 500-unit canvas that is 2 decimals (as before); on a 24-unit icon 3; on a 1-unit drawing 4.
+    // A path inside a scaled group is measured through that scale, so its numbers are neither
+    // starved nor padded. Never fewer than 2 decimals.
+    let coordDecimalsByEl = new WeakMap();         // element → decimals
+    let coordDecimalsFor = '';                     // the artboard size the cache was built for
+    function coordDecimalsCacheReset() { coordDecimalsByEl = new WeakMap(); }
+    function coordDecimals(el) {
+        const vb = getCanvasVB();
+        const size = vb ? Math.max(vb.w, vb.h) : 500;
+        const forSpan = (span) => Math.min(12, Math.max(2, Math.ceil(4 - Math.log10(span > 0 && isFinite(span) ? span : 500))));
+        if (!el || !el.isConnected) return forSpan(size);
+        if (coordDecimalsFor !== String(size)) { coordDecimalsFor = String(size); coordDecimalsCacheReset(); }
+        let dec = coordDecimalsByEl.get(el);
+        if (dec === undefined) {
+            // How many artboard units one of the element's own units covers (its CTM's scale).
+            let scale = 1;
+            const svg = getSvg(), m = el.getScreenCTM && el.getScreenCTM(), sm = svg && svg.getScreenCTM();
+            if (m && sm) { const M = sm.inverse().multiply(m); scale = Math.sqrt(Math.abs(M.a * M.d - M.b * M.c)) || 1; }
+            dec = forSpan(size / scale);
+            coordDecimalsByEl.set(el, dec);
+        }
+        return dec;
+    }
+    function roundTo(n, decimals) { const f = Math.pow(10, decimals); return Math.round((+n + Number.EPSILON) * f) / f; }
+    // Round a coordinate for `el` (or for the artboard itself when no element is given).
+    function roundCoord(n, el) { return roundTo(n, coordDecimals(el)); }
+
+    // `el` is the path the data is for; it sets the precision (see coordDecimals).
+    function serializePath(cmds, el) {
+        const f = Math.pow(10, coordDecimals(el));
+        const r = (n) => Math.round((+n + Number.EPSILON) * f) / f;
         return cmds.map(c => c.type === 'Z' ? 'Z'
-            : c.type + ' ' + c.args.map(round2).join(' ')).join(' ');
+            : c.type + ' ' + c.args.map(r).join(' ')).join(' ');
     }
 
     // Anchor + control slot maps for a single (absolute) command
@@ -518,8 +578,8 @@
         // Snap off: round to a step that stays roughly one screen pixel, so nodes move smoothly
         // when zoomed far in instead of jumping across whole units (which looked like grid-snap
         // at ~10000% zoom). At normal zoom the step is 1 → clean integer coords as before; zoomed
-        // in it drops toward 0.01 (the precision serializePath keeps), so every pixel is reachable.
-        const step = Math.min(1, Math.max(0.01, 1 / zoomLevel));
+        // in it drops toward the precision serializePath keeps, so every pixel is reachable.
+        const step = Math.min(1, Math.max(Math.pow(10, -coordDecimals()), 1 / zoomLevel));
         return { x: Math.round(x/step)*step, y: Math.round(y/step)*step };
     }
     // Screen → the element's own local space (accounts for its transform)
@@ -822,7 +882,7 @@
         cmds.push({ type:'Z', args:[] });
         const fill = path.getAttribute('fill');
         if (!fill || fill === 'none') path.setAttribute('fill', '#10b981');
-        path.setAttribute('d', serializePath(cmds));
+        path.setAttribute('d', serializePath(cmds, path));
         syncCanvasDataUI(); refreshSnapTargets();
         buildHandles(path); drawHandles();
         showToast('Shape closed');
@@ -1140,14 +1200,6 @@
         document.getElementById('saved-panel-close').addEventListener('click', closeSavedPanel);
     };
 
-    function normalizeAllPaths() {
-        const svg = getSvg(); if (!svg) return;
-        svg.querySelectorAll('path').forEach(p => {
-            const abs = toAbsolute(parsePath(p.getAttribute('d') || ''));
-            if (abs.length) p.setAttribute('d', serializePath(abs));
-        });
-    }
-
     // Switch to another document (file import, drop, saved image). The drawing being left
     // is always in Saved Images, so there is nothing to ask — but its debounced autosave
     // must be written first, while the session still points at it.
@@ -1172,6 +1224,7 @@
         propertiesCard.classList.add('hidden');
         clearHandlesOverlay();
 
+        coordDecimalsCacheReset();
         uniquifyIds(parsed);
         // The size the file declared (may carry units: "100mm", "50%"). The editor lays the
         // artboard out in viewBox pixels, so the declared size is parked in data-vs-* and
@@ -1611,11 +1664,6 @@
 
         let finalEl = imported;
         if (finalEl.tagName === 'polygon' || finalEl.tagName === 'polyline') finalEl = convertPolygonToPath(finalEl);
-        if (finalEl && finalEl.tagName === 'path') {
-            const abs = toAbsolute(parsePath(finalEl.getAttribute('d') || ''));
-            if (abs.length) finalEl.setAttribute('d', serializePath(abs));
-        }
-
         syncCanvasDataUI();
         selectElement(finalEl);
         liveCodeInspector.value = cleanOuterHTML(finalEl);
@@ -2021,6 +2069,7 @@
             });
         }
 
+        coordDecimalsCacheReset();
         clearTimeout(scaleSelection._t);
         scaleSelection._t = setTimeout(() => HistoryManager.commitLive(), 400);
 
@@ -2057,9 +2106,13 @@
         if (!el) return;
 
         if (el.tagName === 'path') {
+            // Read-only: selecting a path must never rewrite it. The file's own `d` (relative
+            // commands, full precision) stays untouched until a real edit serialises it.
             activeCommands = toAbsolute(parsePath(el.getAttribute('d') || ''));
-            el.setAttribute('d', serializePath(activeCommands)); // keep DOM canonical
 
+            // "Lands back on the start" tolerance: half a unit on an ordinary canvas, scaled down
+            // with the drawing's precision so a 1-unit-wide drawing isn't all "the same point".
+            const sameNodeTol = 50 * Math.pow(10, -coordDecimals(el));
             let subStartHandle = null, subStartPt = null;   // current subpath's M node
             for (let ci = 0; ci < activeCommands.length; ci++) {
                 const c = activeCommands[ci];
@@ -2070,7 +2123,7 @@
                 // A closing segment whose endpoint lands back on the subpath start is the
                 // SAME node as the M — merge it in (shared closing node, no duplicate anchor).
                 if (c.type !== 'M' && nextIsZ && subStartHandle &&
-                    Math.abs(ax - subStartPt.x) < 0.5 && Math.abs(ay - subStartPt.y) < 0.5) {
+                    Math.abs(ax - subStartPt.x) < sameNodeTol && Math.abs(ay - subStartPt.y) < sameNodeTol) {
                     (subStartHandle.mirrors = subStartHandle.mirrors || []).push({ cmdIdx: ci, xi: s[0], yi: s[1] });
                     const incc = incomingControlSlot(c);
                     if (incc) subStartHandle.links.push({ cmdIdx: ci, xi: incc[0], yi: incc[1] });
@@ -2344,7 +2397,7 @@
                 const lc = activeCommands[link.cmdIdx];
                 lc.args[link.xi] += dx; lc.args[link.yi] += dy;
             });
-            selectedPath.setAttribute('d', serializePath(activeCommands));
+            selectedPath.setAttribute('d', serializePath(activeCommands, selectedPath));
         } else {
             applyShapeHandle(h.type, local);
         }
@@ -2367,7 +2420,7 @@
         } else {
             c.args[cp.xi] = local.x; c.args[cp.yi] = local.y;
         }
-        selectedPath.setAttribute('d', serializePath(activeCommands));
+        selectedPath.setAttribute('d', serializePath(activeCommands, selectedPath));
     }
     // Resize an arc by dragging its midpoint handle — keeps it a circular arc through its endpoints
     function moveArcRadius(idx, local) {
@@ -2395,7 +2448,7 @@
             return Math.sign((px - mx) * nx + (py - my) * ny);
         };
         c.args[4] = bulgeSide(1) === side ? 1 : 0;               // pick sweep so the bulge follows the cursor
-        selectedPath.setAttribute('d', serializePath(activeCommands));
+        selectedPath.setAttribute('d', serializePath(activeCommands, selectedPath));
     }
     function applyShapeHandle(type, local) {
         const el = selectedPath;
@@ -2418,8 +2471,8 @@
                 el.setAttribute('width', Math.max(1, local.x - ax));
                 el.setAttribute('height', Math.max(1, local.y - ay)); break;
             }
-            case 'l-p1': el.setAttribute('x1', round2(local.x)); el.setAttribute('y1', round2(local.y)); break;
-            case 'l-p2': el.setAttribute('x2', round2(local.x)); el.setAttribute('y2', round2(local.y)); break;
+            case 'l-p1': el.setAttribute('x1', roundCoord(local.x)); el.setAttribute('y1', roundCoord(local.y)); break;
+            case 'l-p2': el.setAttribute('x2', roundCoord(local.x)); el.setAttribute('y2', roundCoord(local.y)); break;
         }
     }
 
@@ -2491,7 +2544,7 @@
         if (!cleaned.some(c => c.type !== 'M' && c.type !== 'Z')) {   // nothing drawable left
             selectedHandle = null; clearSegmentSelection(); deleteSelectedElement(); return;
         }
-        selectedPath.setAttribute('d', serializePath(cleaned));
+        selectedPath.setAttribute('d', serializePath(cleaned, selectedPath));
         selectedHandle = null;
         clearSegmentSelection();
         buildHandles(selectedPath);
@@ -2552,7 +2605,7 @@
             deleteSelectedElement();
             return;
         }
-        selectedPath.setAttribute('d', serializePath(next));
+        selectedPath.setAttribute('d', serializePath(next, selectedPath));
         if (!next.some(c => c.type === 'Z')) {             // no longer enclosed → drop fill; recolor stroke
             const prevFill = selectedPath.getAttribute('fill');
             selectedPath.setAttribute('fill', 'none');
@@ -2635,7 +2688,7 @@
         const iy = best.ay + best.t * (best.by - best.ay);
         const snapped = snapMaybe(ix, iy);
         cmds.splice(best.idx, 0, { type: 'L', args: [snapped.x, snapped.y] });
-        best.path.setAttribute('d', serializePath(cmds));
+        best.path.setAttribute('d', serializePath(cmds, best.path));
 
         selectElement(best.path);
         const newIdx = activeHandles.findIndex(h => h.cmdIdx === best.idx);
@@ -2754,7 +2807,7 @@
         }
         if (seg.isClose) { activeCommands.splice(ci, 0, newCmd); selectedSegment = { cmdIdx: ci }; }
         else { activeCommands[ci] = newCmd; }
-        selectedPath.setAttribute('d', serializePath(activeCommands));
+        selectedPath.setAttribute('d', serializePath(activeCommands, selectedPath));
         buildHandles(selectedPath);
         drawHandles(); syncLiveCode(); syncCanvasDataUI();
         updateSegmentPanel();
@@ -2918,8 +2971,8 @@
             HistoryManager.record();
             const r = createNS('rect');
             r.id = 'rect-' + generateId().split('-')[1];
-            r.setAttribute('x', round2(x)); r.setAttribute('y', round2(y));
-            r.setAttribute('width', round2(w)); r.setAttribute('height', round2(h));
+            r.setAttribute('x', roundCoord(x)); r.setAttribute('y', roundCoord(y));
+            r.setAttribute('width', roundCoord(w)); r.setAttribute('height', roundCoord(h));
             r.setAttribute('fill', '#3b82f6'); r.setAttribute('stroke', '#ffffff'); r.setAttribute('stroke-width', '2');
             mainSvg.appendChild(r); drawingPoints = []; clearHandlesOverlay();
             syncCanvasDataUI(); switchCurrentEditorMode('select'); selectElement(r);
@@ -2933,7 +2986,7 @@
             HistoryManager.record();
             const c = createNS('circle');
             c.id = 'circle-' + generateId().split('-')[1];
-            c.setAttribute('cx', round2(c0.x)); c.setAttribute('cy', round2(c0.y)); c.setAttribute('r', round2(rad));
+            c.setAttribute('cx', roundCoord(c0.x)); c.setAttribute('cy', roundCoord(c0.y)); c.setAttribute('r', roundCoord(rad));
             c.setAttribute('fill', '#ec4899'); c.setAttribute('stroke', '#ffffff'); c.setAttribute('stroke-width', '2');
             mainSvg.appendChild(c); drawingPoints = []; clearHandlesOverlay();
             syncCanvasDataUI(); switchCurrentEditorMode('select'); selectElement(c);
@@ -2947,8 +3000,8 @@
             HistoryManager.record();
             const el = createNS('ellipse');
             el.id = 'ellipse-' + generateId().split('-')[1];
-            el.setAttribute('cx', round2(c0.x)); el.setAttribute('cy', round2(c0.y));
-            el.setAttribute('rx', round2(rx)); el.setAttribute('ry', round2(ry));
+            el.setAttribute('cx', roundCoord(c0.x)); el.setAttribute('cy', roundCoord(c0.y));
+            el.setAttribute('rx', roundCoord(rx)); el.setAttribute('ry', roundCoord(ry));
             el.setAttribute('fill', '#8b5cf6'); el.setAttribute('stroke', '#ffffff'); el.setAttribute('stroke-width', '2');
             mainSvg.appendChild(el); drawingPoints = []; clearHandlesOverlay();
             syncCanvasDataUI(); switchCurrentEditorMode('select'); selectElement(el);
@@ -2986,7 +3039,7 @@
             const other = (Math.hypot(ns[0].ux - P.x, ns[0].uy - P.y) >= Math.hypot(ns[1].ux - P.x, ns[1].uy - P.y)) ? ns[0] : ns[1];
             const p = createNS('path');
             p.id = 'path-' + generateId().split('-')[1];
-            p.setAttribute('d', `M ${round2(other.ux)} ${round2(other.uy)} L ${round2(P.x)} ${round2(P.y)} L ${round2(Q.x)} ${round2(Q.y)}`);
+            p.setAttribute('d', `M ${roundCoord(other.ux)} ${roundCoord(other.uy)} L ${roundCoord(P.x)} ${roundCoord(P.y)} L ${roundCoord(Q.x)} ${roundCoord(Q.y)}`);
             ['stroke','stroke-width','stroke-dasharray','stroke-linecap','stroke-linejoin','opacity'].forEach(k => { if (L.hasAttribute(k)) p.setAttribute(k, L.getAttribute(k)); });
             if (!p.getAttribute('stroke') || p.getAttribute('stroke') === 'none') p.setAttribute('stroke', '#10b981');
             if (!p.getAttribute('stroke-width')) p.setAttribute('stroke-width', '2');
@@ -3001,9 +3054,9 @@
             const P = pathMerge.snap.el, Q = pathMerge.free;
             const cmds = toAbsolute(parsePath(P.getAttribute('d') || ''));
             const ql = svgUserToLocal(P, Q.x, Q.y);
-            if (pathMerge.snap.openEnd === 'end') cmds.push({ type: 'L', args: [round2(ql.x), round2(ql.y)] });
-            else { const p0 = anchorOf(cmds[0]); cmds.splice(0, 1, { type: 'M', args: [round2(ql.x), round2(ql.y)] }, { type: 'L', args: [round2(p0.x), round2(p0.y)] }); }
-            P.setAttribute('d', serializePath(cmds));
+            if (pathMerge.snap.openEnd === 'end') cmds.push({ type: 'L', args: [roundCoord(ql.x), roundCoord(ql.y)] });
+            else { const p0 = anchorOf(cmds[0]); cmds.splice(0, 1, { type: 'M', args: [roundCoord(ql.x), roundCoord(ql.y)] }, { type: 'L', args: [roundCoord(p0.x), roundCoord(p0.y)] }); }
+            P.setAttribute('d', serializePath(cmds, P));
             drawingPoints = []; lineStartSnap = null; clearHandlesOverlay();
             syncCanvasDataUI(); switchCurrentEditorMode('select'); selectElement(P);
             showToast('Line added to path');
@@ -3011,8 +3064,8 @@
         }
         const ln = createNS('line');
         ln.id = 'line-' + generateId().split('-')[1];
-        ln.setAttribute('x1', round2(a.x)); ln.setAttribute('y1', round2(a.y));
-        ln.setAttribute('x2', round2(b.x)); ln.setAttribute('y2', round2(b.y));
+        ln.setAttribute('x1', roundCoord(a.x)); ln.setAttribute('y1', roundCoord(a.y));
+        ln.setAttribute('x2', roundCoord(b.x)); ln.setAttribute('y2', roundCoord(b.y));
         ln.setAttribute('fill', 'none'); ln.setAttribute('stroke', '#10b981');
         ln.setAttribute('stroke-width', '2'); ln.setAttribute('stroke-linecap', 'round');
         mainSvg.appendChild(ln); drawingPoints = []; lineStartSnap = null; clearHandlesOverlay();
@@ -3161,9 +3214,9 @@
         const inters = drawingPoints.slice(1, -1);                       // free points between the two ends
         const ordered = penAttach.end === 'start' ? inters.slice().reverse() : inters;
         let d = P.getAttribute('d') || '';
-        ordered.forEach(pt => { const lp = svgUserToLocal(P, pt.x, pt.y); d += ` L ${round2(lp.x)} ${round2(lp.y)}`; });
+        ordered.forEach(pt => { const lp = svgUserToLocal(P, pt.x, pt.y); d += ` L ${roundCoord(lp.x)} ${roundCoord(lp.y)}`; });
         d += ' Z';
-        P.setAttribute('d', serializePath(toAbsolute(parsePath(d))));
+        P.setAttribute('d', serializePath(toAbsolute(parsePath(d)), P));
         if (!P.getAttribute('fill') || P.getAttribute('fill') === 'none') P.setAttribute('fill', '#10b981');
         drawingPoints = []; penAttach = null; clearHandlesOverlay();
         syncCanvasDataUI(); switchCurrentEditorMode('select'); selectElement(P);
@@ -3186,7 +3239,7 @@
             const sweep = reverse ? (arc.args[4] ? 0 : 1) : arc.args[4];
             const endUser = reverse ? from : to;             // reversed arc ends where the forward one started
             const lp = svgUserToLocal(P, endUser.x, endUser.y);
-            d += ` A ${round2(arc.args[0])} ${round2(arc.args[1])} ${arc.args[2]} ${arc.args[3]} ${sweep} ${round2(lp.x)} ${round2(lp.y)}`;
+            d += ` A ${roundCoord(arc.args[0])} ${roundCoord(arc.args[1])} ${arc.args[2]} ${arc.args[3]} ${sweep} ${roundCoord(lp.x)} ${roundCoord(lp.y)}`;
         };
         if (penAttach.end === 'end') {
             for (let i = 1; i < anchors.length; i++) appendArc(anchors[i - 1], anchors[i], false);
@@ -3194,7 +3247,7 @@
             for (let i = anchors.length - 1; i >= 1; i--) appendArc(anchors[i - 1], anchors[i], true);
         }
         d += ' Z';
-        P.setAttribute('d', serializePath(toAbsolute(parsePath(d))));
+        P.setAttribute('d', serializePath(toAbsolute(parsePath(d)), P));
         if (!P.getAttribute('fill') || P.getAttribute('fill') === 'none') P.setAttribute('fill', '#10b981');
         drawingPoints = []; penAttach = null; clearHandlesOverlay();
         syncCanvasDataUI(); switchCurrentEditorMode('select'); selectElement(P);

@@ -128,6 +128,12 @@ Each payload sets `data-xss` on `<html>` if it ever runs; every test asserts it 
 - **a saved image cannot run script when Saved Images is opened** — thumbnails are `<img>` elements; an edit + undo round trip (history snapshot) is covered too.
 - **event handlers typed into Raw Code are dropped when applied** — an `onmousedown` pasted into Raw Code is removed on Apply.
 
+### pathdata.spec.js — path data fidelity
+- **selecting a path leaves its data exactly as it was in the file** — on a 1-unit drawing, selecting and entering node mode leave `d` byte-identical, with no undo step.
+- **editing one node keeps the precision of the others on a small-unit drawing** — after a node drag on a 10-unit drawing, untouched 3-decimal coordinates are intact.
+- **compact arc flags (minified SVG) are read correctly and survive an edit** — `a5 5 0 0110 0…` shows 2 nodes + 2 arc handles; after an edit both arcs still have 7 numbers and their flags.
+- **other compact number forms still parse** — `1.5.5`, `4-1-1`, exponents, implicit linetos and relative moves after `z`.
+
 ### static.spec.js — static hosting / release bookkeeping
 - **the changelog opens and leads with the current version** — works from `file://`; the first heading equals `version.js`.
 - **changelog.js is generated from the current CHANGELIST.md** — the shipped copy equals the source (run `make sync`).
@@ -135,4 +141,4 @@ Each payload sets `data-xss` on `<html>` if it ever runs; every test asserts it 
 
 ---
 
-_Total: 75 tests across 11 spec files._
+_Total: 79 tests across 12 spec files._

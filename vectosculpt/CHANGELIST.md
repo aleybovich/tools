@@ -1,5 +1,24 @@
 # Changelog
 
+## v2.2.3
+
+### Fixes
+
+- **Minified SVGs with arcs open correctly.** Optimisers such as SVGO write an
+  arc's two flags without spaces (`a5 5 0 0110 0`). The editor misread these,
+  and merely selecting such a path could scramble it into a broken shape.
+  Circles and rounded corners from minified files now load and edit as drawn.
+- **Selecting a path no longer changes it.** Clicking a path used to quietly
+  rewrite its data rounded to two decimals — with no undo step. Path data is
+  now left exactly as it was in the file until you actually edit it.
+- **Precision that fits the drawing.** When you do edit a path, its numbers are
+  written with a precision matched to the size of the artboard instead of a
+  fixed two decimals, so small-unit drawings (icons, 1-unit-wide artwork,
+  shapes inside scaled groups) keep their detail. Ordinary drawings are
+  written exactly as before.
+- **Raw Code keeps what you type.** Applying an edit no longer rewrites the
+  path data you entered.
+
 ## v2.2.2
 
 ### Fixes
