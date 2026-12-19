@@ -150,6 +150,17 @@ Timing limits are loose (several times what the code needs, a fraction of what i
 - **dragging hundreds of selected shapes in a large drawing keeps up, and undoes in one step** — street_market.svg, 300+ shapes selected by marquee, eight drag steps inside the time limit, one Undo restores them.
 - **undo history of a large drawing does not keep a full copy per step** — 40 nudges on street_market.svg grow the JS heap by well under 40 MB (Chromium heap measurement), and all 41 steps undo.
 
+### imported-transforms.spec.js — shapes with their own transform, shapes inside transformed groups
+- **dragging and nudging a shape with … only moves it** (5 tests: a matrix, a skew, a non-uniform scale after a translate, a rotation about a far point, several steps) — after a drag and an arrow key the shape has the same size, shape and orientation on screen, has moved by exactly the pointer distance, and Undo returns the attribute to what was imported.
+- **rotating a shape that has its own transform turns it about its centre and keeps the transform** — the centre stays put and the imported stretch survives.
+- **a duplicate of a transformed shape looks the same, offset** — at the top level and inside a scaled group; the copy stays in the group and lands 15 units away.
+- **a drawing saved by an earlier version keeps its rotation and scale when edited** — the old `translate() rotate() scale()` form about the centre is read, moved and re-rotated without the shape shifting.
+- **moving a rotated shape after editing its nodes does not make it jump** — rotate 45°, drag a node outward, ArrowRight moves every corner by exactly one step.
+- **a shape inside a scaled group is outlined, handled and moved where it is drawn** — outline and node handles coincide with the shape on screen; drag, nudge and resize match the pointer; handles keep their size on zoom.
+- **a shape inside a rotated group moves the way it is dragged**
+- **a multi-selection across groups moves together** — shapes from different groups and the top level all shift by the same screen distance, outlines included.
+- **welding two paths inside a transformed group leaves the result where they were** — the joined path's coordinates are in the group's own units.
+
 ---
 
-_Total: 87 tests across 13 spec files._
+_Total: 100 tests across 14 spec files._

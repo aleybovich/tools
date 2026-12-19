@@ -78,7 +78,9 @@
             pointer-events: none;
         }
         /* Radius + stroke-width follow --vk (= 1/zoom, set in JS) so a handle stays a constant
-           few px on screen at any zoom, and zooming restyles handles instead of rebuilding them. */
+           few px on screen at any zoom, and zooming restyles handles instead of rebuilding them.
+           The overlay group of a scaled shape (or of one inside a scaled group) carries its own
+           --vk that also undoes that scale, so its handles are not scaled with it. */
         .node-handle {
             fill: #ef4444;
             stroke: #ffffff;
