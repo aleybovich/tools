@@ -1,5 +1,34 @@
 # Changelog
 
+## v2.2.4
+
+### Improvements
+
+- **Large drawings respond much faster.** On a drawing with thousands of
+  shapes, pressing on a shape used to take about a third of a second before
+  anything happened; it is now practically instant. Dragging a shape, dragging
+  a node of a long path, panning and nudging with the arrow keys are all
+  several times quicker.
+- **Moving a big selection is smooth.** Dragging a few hundred selected shapes
+  used to take seconds per step. It now follows the pointer.
+- **A selection no longer keeps the screen busy.** The dashes of the selection
+  outline used to crawl ("marching ants"), which made the browser redraw the
+  whole drawing continuously for as long as anything was selected. The outline
+  is now a still dashed line, and an idle editor is truly idle.
+- **Undo uses far less memory.** Each undo step used to keep a full copy of the
+  drawing — about 5 MB per step on a large file. A step now keeps only what it
+  changed.
+- **Very long paths.** A path with thousands of nodes only shows the node
+  handles for the part of it you are looking at, so working on a detail stays
+  quick. Handles appear as you scroll.
+
+### Fixes
+
+- **Holding an arrow key is one undo step.** Holding an arrow key down to move
+  a shape used to record one step per repeat; a single Undo now takes the
+  shape back to where the key was pressed. Separate presses are still separate
+  steps.
+
 ## v2.2.3
 
 ### Fixes

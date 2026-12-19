@@ -44,13 +44,15 @@
     let arcDoms = [];                      // parallel to activeArcHandles → arc rect elements
     let lineRecs = [];                     // control-connector lines: { el, aIdx, cmdIdx, xi, yi }
     let overlaySig = '';                   // structural signature of what drawHandles last drew
+    let selectedAnchorDom = null;          // the anchor circle currently drawn as the selected node
+    let multiOutlines = [];                // multi-selection overlay: { el, g } per selected shape
+    let multiFrame = null;                 // multi-selection frame: { el, x, y } as last drawn
 
     // Pen drawing
     let drawingPoints = [];
     let lineStartSnap = null;               // snap node the Line tool's first click landed on (for line→path joining)
-    let penSnapNodes = [];                  // snap targets (existing anchors) collected on pen entry
-    let penSnapGrid = null;                 // Map<cellKey, node[]> uniform spatial grid over penSnapNodes
-    let penSnapCell = 32;                   // grid cell size in svg-user units
+    let penSnapGrid = null;                 // Map<cellKey, node[]> uniform spatial grid over the snap targets
+    let penSnapCell = 32;                   // grid cell size in svg-user units (sized to the drawing, see rebuildSnapIndex)
     let penAttach = null;                   // { el, end:'start'|'end' } when the pen extends an open path
 
     // Layer list virtualization
@@ -209,6 +211,24 @@
     // Ids used by the editor's own UI (captured at startup, before any drawing is loaded).
     // A drawing may not reuse them: page code relies on document.getElementById for these.
     let PAGE_IDS = new Set();
+    // Tailwind's in-browser compiler rebuilds its stylesheet the first time it meets a class
+    // name, and a replaced stylesheet restyles every shape in the drawing: about 100 ms on a
+    // large one, once for each of these names as it first appeared (first click, first node
+    // handle, first snap...). Showing it the names the editor adds from script now, while the
+    // page is still empty, gets that over with. The probe element is removed again at once.
+    const SCRIPT_ONLY_CLASSES = 'canvas-selected selection-outline node-handle selected-node control-handle control-line ' +
+        'arc-handle segment-selected snap-indicator multi-frame canvas-frame canvas-handle drawing-indicator drawing-preview-line ' +
+        'outline-mode saved-card group group-hover:opacity-100 object-contain max-h-full max-w-full h-32 w-6 px-2.5 top-1.5 right-1.5 ' +
+        'opacity-100 bg-cyan-400/10 bg-cyan-500/5 bg-emerald-500/5 bg-violet-500/5 bg-red-600/90 hover:bg-red-500 border-cyan-400 ' +
+        'border-cyan-500/30 border-emerald-500/30 border-violet-500/30 border-zinc-700/40 border-zinc-700/50 hover:border-emerald-500/60';
+    function primeScriptClasses() {
+        const probe = document.createElement('div');
+        probe.hidden = true;
+        probe.className = SCRIPT_ONLY_CLASSES;
+        document.body.appendChild(probe);
+        setTimeout(() => probe.remove(), 0);
+    }
+
     function capturePageIds() { PAGE_IDS = new Set([...document.querySelectorAll('[id]')].map(e => e.id)); }
     // Make every id in a freshly parsed drawing unique and distinct from the page's ids.
     //  · a later duplicate gets a new id (references keep pointing at the first, as browsers resolve them)
@@ -551,14 +571,16 @@
         const ty  = st.ty  != null ? st.ty  : cur.ty;
         const deg = st.deg != null ? st.deg : cur.deg;
         const sc  = st.sc  != null ? st.sc  : cur.sc;
-        const bb = el.getBBox();            // local, pre-transform → stable center
-        const cx = bb.x + bb.width/2, cy = bb.y + bb.height/2;
         const spun = deg || sc !== 1;
         let parts = [];
         // user translate is always emitted first when anything else is present, so the
         // "first translate" that getTransformState reads back is unambiguously (tx,ty)
         if (tx || ty || spun) parts.push(`translate(${round2(tx)} ${round2(ty)})`);
         if (spun) {                          // rotate + scale about the shape's own center
+            // Measured only when there IS a pivot: getBBox right after a transform write forces
+            // layout, which made every step of a plain move pay for it once per shape.
+            const bb = el.getBBox();         // local, pre-transform → stable center
+            const cx = bb.x + bb.width/2, cy = bb.y + bb.height/2;
             parts.push(`translate(${round2(cx)} ${round2(cy)})`);
             if (deg)      parts.push(`rotate(${round2(deg)})`);
             if (sc !== 1) parts.push(`scale(${round2(sc)})`);
@@ -582,108 +604,198 @@
         const step = Math.min(1, Math.max(Math.pow(10, -coordDecimals()), 1 / zoomLevel));
         return { x: Math.round(x/step)*step, y: Math.round(y/step)*step };
     }
+    // Screen matrices, read through a small cache while a drag is running. Reading a CTM
+    // straight after a DOM write forces a style + layout pass, and one mousemove used to do
+    // that three to five times. During a drag the artboard's matrix cannot change without
+    // going through updateViewportScale (which drops the cache), and a node drag never
+    // touches the dragged shape's own transform, so each is read once per drag.
+    let ctmHold = null;                     // { svg:{m,inv}, el, elM:{m,inv} } while a drag is armed
+    function holdCTMs() { ctmHold = {}; }
+    function releaseCTMs() { ctmHold = null; }
+    function svgMatrices() {
+        if (ctmHold && ctmHold.svg) return ctmHold.svg;
+        const svg = getSvg(); const m = svg && svg.getScreenCTM();
+        if (!m) return null;
+        const r = { m, inv: m.inverse() };
+        if (ctmHold) ctmHold.svg = r;
+        return r;
+    }
+    function elMatrices(el) {
+        const steady = ctmHold && (dragMode === 'anchor' || dragMode === 'control' || dragMode === 'arc-radius');
+        if (steady && ctmHold.el === el) return ctmHold.elM;
+        const m = el.getScreenCTM();
+        if (!m) return null;
+        const r = { m, inv: m.inverse() };
+        if (steady) { ctmHold.el = el; ctmHold.elM = r; }
+        return r;
+    }
+    const applyMatrix = (M, x, y) => ({ x: M.a*x + M.c*y + M.e, y: M.b*x + M.d*y + M.f });
+
     // Screen → the element's own local space (accounts for its transform)
     function clientToLocal(el, clientX, clientY) {
-        const svg = el.ownerSVGElement || getSvg();
-        if (!svg) return { x:0, y:0 };
-        const pt = svg.createSVGPoint(); pt.x = clientX; pt.y = clientY;
-        const m = el.getScreenCTM();
-        if (!m) return { x:0, y:0 };
-        const p = pt.matrixTransform(m.inverse());
+        const M = elMatrices(el);
+        if (!M) return { x:0, y:0 };
+        const p = applyMatrix(M.inv, clientX, clientY);
         return snapMaybe(p.x, p.y);
     }
     // Screen → svg user space (viewBox space, no snapping)
     function clientToSvgUser(clientX, clientY) {
-        const svg = getSvg();
-        if (!svg) return { x:0, y:0 };
-        const pt = svg.createSVGPoint(); pt.x = clientX; pt.y = clientY;
-        const p = pt.matrixTransform(svg.getScreenCTM().inverse());
-        return { x: p.x, y: p.y };
+        const S = svgMatrices();
+        if (!S) return { x:0, y:0 };
+        return applyMatrix(S.inv, clientX, clientY);
     }
     // svg user space → an element's local space (inverse of its transform)
     function svgUserToLocal(el, ux, uy) {
-        const svg = getSvg(); if (!svg) return { x: ux, y: uy };
-        const p = svg.createSVGPoint(); p.x = ux; p.y = uy;
-        const scr = p.matrixTransform(svg.getScreenCTM());
-        return scr.matrixTransform(el.getScreenCTM().inverse());
+        const S = svgMatrices(), M = elMatrices(el);
+        if (!S || !M) return { x: ux, y: uy };
+        const scr = applyMatrix(S.m, ux, uy);
+        return applyMatrix(M.inv, scr.x, scr.y);
+    }
+    // an element's local → svg-user matrix (applies its transform), or null
+    function localToUserMatrix(el) {
+        const S = svgMatrices(), M = elMatrices(el);
+        return (S && M) ? S.inv.multiply(M.m) : null;
     }
     // an element's local space → svg user space (applies its transform)
     function localToSvgUser(el, x, y) {
-        const svg = getSvg(); const m = el.getScreenCTM(); const s = svg && svg.getScreenCTM();
-        if (!m || !s) return { x, y };
-        const M = s.inverse().multiply(m);
-        return { x: M.a*x + M.c*y + M.e, y: M.b*x + M.d*y + M.f };
+        const M = localToUserMatrix(el);
+        return M ? applyMatrix(M, x, y) : { x, y };
     }
 
     // =============================================================
-    //  PEN SNAP TARGETS  (existing nodes the pen can attach to)
+    //  SNAP TARGETS  (existing nodes that drawing and dragging can attach to)
     // =============================================================
-    // Every path anchor + rect corner + circle/ellipse cardinal point, in svg-user coords.
+    // Every path anchor + rect corner + circle/ellipse cardinal point + line end.
     // Open-path endpoints carry openEnd:'start'|'end' so the pen can merge & close a path.
-    function collectSnapNodes() {
-        const svg = getSvg(); if (!svg) { penSnapGrid = null; return []; }
-        const svgCTM = svg.getScreenCTM(); if (!svgCTM) { penSnapGrid = null; return []; }
-        const svgInv = svgCTM.inverse();
-        const nodes = [];
-        const CELL = penSnapCell;
-        const grid = new Map();
-        // One matrix per element (svgInv * elementScreenCTM = local → svg-user), then plain
-        // affine arithmetic per node — no createSVGPoint/matrixTransform in the inner loop.
-        const push = (M, lx, ly, el, openEnd) => {
-            const ux = M.a * lx + M.c * ly + M.e;
-            const uy = M.b * lx + M.d * ly + M.f;
-            const n = { ux, uy, el, openEnd };
-            nodes.push(n);
-            const key = Math.floor(ux / CELL) + ',' + Math.floor(uy / CELL);
-            let bucket = grid.get(key); if (!bucket) { bucket = []; grid.set(key, bucket); }
-            bucket.push(n);
-        };
-        const matOf = (el) => { const m = el.getScreenCTM(); return m ? svgInv.multiply(m) : null; };
-        svg.querySelectorAll('path').forEach(p => {
-            if (p.style.display === 'none' || !isLayerShape(p)) return;
-            const M = matOf(p); if (!M) return;
-            const cmds = toAbsolute(parsePath(p.getAttribute('d') || ''));
-            const hasZ = cmds.some(c => c.type === 'Z');
-            let lastDrawable = -1; cmds.forEach((c, i) => { if (c.type !== 'Z') lastDrawable = i; });
-            cmds.forEach((c, i) => {
-                if (c.type === 'Z') return;
-                const a = anchorOf(c);
-                let openEnd = null;
-                if (!hasZ) { if (i === 0) openEnd = 'start'; else if (i === lastDrawable) openEnd = 'end'; }
-                push(M, a.x, a.y, p, openEnd);
-            });
-        });
-        svg.querySelectorAll('rect').forEach(r => {
-            if (r.style.display === 'none' || !isLayerShape(r)) return;
-            const M = matOf(r); if (!M) return;
-            const x = +r.getAttribute('x')||0, y = +r.getAttribute('y')||0, w = +r.getAttribute('width')||0, h = +r.getAttribute('height')||0;
-            [[x,y],[x+w,y],[x,y+h],[x+w,y+h]].forEach(([lx,ly]) => push(M, lx, ly, r, null));
-        });
-        svg.querySelectorAll('circle').forEach(c => {
-            if (c.style.display === 'none' || !isLayerShape(c)) return;
-            const M = matOf(c); if (!M) return;
-            const cx = +c.getAttribute('cx')||0, cy = +c.getAttribute('cy')||0, rr = +c.getAttribute('r')||0;
-            [[cx+rr,cy],[cx-rr,cy],[cx,cy+rr],[cx,cy-rr]].forEach(([lx,ly]) => push(M, lx, ly, c, null));
-        });
-        svg.querySelectorAll('ellipse').forEach(el => {
-            if (el.style.display === 'none' || !isLayerShape(el)) return;
-            const M = matOf(el); if (!M) return;
-            const cx = +el.getAttribute('cx')||0, cy = +el.getAttribute('cy')||0, rx = +el.getAttribute('rx')||0, ry = +el.getAttribute('ry')||0;
-            [[cx+rx,cy],[cx-rx,cy],[cx,cy+ry],[cx,cy-ry]].forEach(([lx,ly]) => push(M, lx, ly, el, null));
-        });
-        svg.querySelectorAll('line').forEach(ln => {
-            if (ln.style.display === 'none' || !isLayerShape(ln)) return;
-            const M = matOf(ln); if (!M) return;
-            const x1 = +ln.getAttribute('x1')||0, y1 = +ln.getAttribute('y1')||0, x2 = +ln.getAttribute('x2')||0, y2 = +ln.getAttribute('y2')||0;
-            push(M, x1, y1, ln, 'start');   // both endpoints are open ends (used for line→path merging)
-            push(M, x2, y2, ln, 'end');
-        });
-        penSnapGrid = grid;
-        return nodes;
+    // One shape's snap points in its OWN local coordinates.
+    function shapeSnapPoints(el) {
+        const out = [];
+        const num = (a) => +el.getAttribute(a) || 0;
+        switch (el.tagName) {
+            case 'path': {
+                const cmds = toAbsolute(parsePath(el.getAttribute('d') || ''));
+                let hasZ = false, lastDrawable = -1;
+                for (let i = 0; i < cmds.length; i++) { if (cmds[i].type === 'Z') hasZ = true; else lastDrawable = i; }
+                for (let i = 0; i < cmds.length; i++) {
+                    const c = cmds[i];
+                    if (c.type === 'Z') continue;
+                    const s = anchorSlot(c);
+                    let openEnd = null;
+                    if (!hasZ) { if (i === 0) openEnd = 'start'; else if (i === lastDrawable) openEnd = 'end'; }
+                    out.push({ x: c.args[s[0]], y: c.args[s[1]], openEnd, cmdIdx: i });
+                }
+                break;
+            }
+            case 'rect': {
+                const x = num('x'), y = num('y'), w = num('width'), h = num('height');
+                out.push({ x, y, openEnd: null }, { x: x+w, y, openEnd: null }, { x, y: y+h, openEnd: null }, { x: x+w, y: y+h, openEnd: null });
+                break;
+            }
+            case 'circle': case 'ellipse': {
+                const cx = num('cx'), cy = num('cy');
+                const rx = el.tagName === 'circle' ? num('r') : num('rx'), ry = el.tagName === 'circle' ? rx : num('ry');
+                out.push({ x: cx+rx, y: cy, openEnd: null }, { x: cx-rx, y: cy, openEnd: null }, { x: cx, y: cy+ry, openEnd: null }, { x: cx, y: cy-ry, openEnd: null });
+                break;
+            }
+            case 'line':    // both endpoints are open ends (used for line→path merging)
+                out.push({ x: num('x1'), y: num('y1'), openEnd: 'start' }, { x: num('x2'), y: num('y2'), openEnd: 'end' });
+                break;
+        }
+        return out;
     }
-    // Rebuild the shared snap-target set from current geometry. Used by BOTH the draw
-    // tools and the select/node drag weld system.
-    function refreshSnapTargets() { penSnapNodes = collectSnapNodes(); }
+    // Current snap nodes of a SINGLE element in svg-user coords, using its live transform.
+    function elementSnapNodes(el) {
+        const M = el && localToUserMatrix(el);
+        if (!M) return [];
+        return shapeSnapPoints(el).map(p => ({ ux: M.a*p.x + M.c*p.y + M.e, uy: M.b*p.x + M.d*p.y + M.f, el, openEnd: p.openEnd, cmdIdx: p.cmdIdx }));
+    }
+
+    // The index of every snap target in the drawing: a uniform grid in svg-user space. It is
+    // kept between gestures. Re-reading all the geometry of a large drawing took a quarter of
+    // a second on every mouse press, so a MutationObserver notes which shapes changed and
+    // refreshSnapTargets() re-reads just those.
+    const SNAP_GEOMETRY_ATTRS = ['d', 'transform', 'style', 'x', 'y', 'width', 'height', 'cx', 'cy', 'r', 'rx', 'ry', 'x1', 'y1', 'x2', 'y2'];
+    const snapIndex = { byEl: new Map(), count: 0, svg: null, stale: true, touched: new Set(), observer: null };
+    const snapKey = (ux, uy) => Math.floor(ux / penSnapCell) * 4194304 + Math.floor(uy / penSnapCell);
+    function noteSnapMutations(records) {
+        const ix = snapIndex;
+        const touch = (n) => {
+            if (n.nodeType !== 1) return;
+            if (SHAPE_TAG_SET.has(n.tagName)) ix.touched.add(n);
+            else ix.stale = true;             // a group or the root changed: everything under it may have moved
+        };
+        for (const r of records) {
+            if (ix.stale) return;
+            if (r.type === 'attributes') touch(r.target);
+            else { r.addedNodes.forEach(touch); r.removedNodes.forEach(touch); }
+            if (ix.touched.size > 2000) ix.stale = true;   // cheaper to start over
+        }
+    }
+    function snapIndexDrop(el) {
+        const old = snapIndex.byEl.get(el);
+        if (!old) return;
+        for (const n of old) {
+            const bucket = penSnapGrid.get(n.k);
+            const i = bucket ? bucket.indexOf(n) : -1;
+            if (i >= 0) { if (bucket.length === 1) penSnapGrid.delete(n.k); else bucket.splice(i, 1); }
+        }
+        snapIndex.count -= old.length;
+        snapIndex.byEl.delete(el);
+    }
+    function snapIndexAdd(el, svgInv) {
+        if (!el.isConnected || el.style.display === 'none' || !isLayerShape(el)) return;
+        const m = el.getScreenCTM(); if (!m) return;
+        const M = svgInv.multiply(m);       // local → svg-user: plain affine arithmetic per node
+        const pts = shapeSnapPoints(el);
+        if (!pts.length) return;
+        const nodes = new Array(pts.length);
+        for (let i = 0; i < pts.length; i++) {
+            const p = pts[i];
+            const ux = M.a*p.x + M.c*p.y + M.e, uy = M.b*p.x + M.d*p.y + M.f;
+            const n = nodes[i] = { ux, uy, el, openEnd: p.openEnd, k: 0 };
+            if (penSnapGrid) snapIndexPlace(n);
+        }
+        snapIndex.byEl.set(el, nodes);
+        snapIndex.count += nodes.length;
+    }
+    function snapIndexPlace(n) {
+        n.k = snapKey(n.ux, n.uy);
+        const bucket = penSnapGrid.get(n.k);
+        if (bucket) bucket.push(n); else penSnapGrid.set(n.k, [n]);
+    }
+    function rebuildSnapIndex(svg, svgInv) {
+        const ix = snapIndex;
+        ix.byEl = new Map(); ix.count = 0; ix.svg = svg;
+        penSnapGrid = null;                 // nodes are gathered first: the cell size depends on them
+        svg.querySelectorAll('path, rect, circle, ellipse, line').forEach(el => snapIndexAdd(el, svgInv));
+        // Cell size follows the drawing's node density (about 8 nodes a cell). A fixed 32-unit
+        // cell held ~600 nodes in a dense drawing, and every lookup walked nine of them.
+        let l = Infinity, t = Infinity, r = -Infinity, b = -Infinity;
+        for (const nodes of ix.byEl.values()) for (const n of nodes) {
+            if (n.ux < l) l = n.ux; if (n.ux > r) r = n.ux; if (n.uy < t) t = n.uy; if (n.uy > b) b = n.uy;
+        }
+        const area = ix.count ? (r - l) * (b - t) : 0;
+        penSnapCell = (area > 0 && isFinite(area)) ? Math.min(32, Math.sqrt(8 * area / ix.count)) : 32;
+        penSnapGrid = new Map();
+        for (const nodes of ix.byEl.values()) for (const n of nodes) snapIndexPlace(n);
+    }
+    // Bring the shared snap-target index up to date with the drawing. Used by BOTH the draw
+    // tools and the select/node drag weld system; cheap when nothing changed.
+    function refreshSnapTargets() {
+        const ix = snapIndex;
+        if (!ix.observer) {
+            ix.observer = new MutationObserver(noteSnapMutations);
+            ix.observer.observe(svgSandbox, { subtree: true, childList: true, attributes: true, attributeFilter: SNAP_GEOMETRY_ATTRS });
+        } else {
+            noteSnapMutations(ix.observer.takeRecords());   // changes made earlier in this same task
+        }
+        const svg = getSvg(); const m = svg && svg.getScreenCTM();
+        if (!m) { penSnapGrid = null; ix.byEl = new Map(); ix.count = 0; ix.svg = null; ix.stale = true; ix.touched.clear(); return; }
+        const svgInv = m.inverse();
+        if (ix.stale || ix.svg !== svg || !penSnapGrid) rebuildSnapIndex(svg, svgInv);
+        else ix.touched.forEach(el => { snapIndexDrop(el); snapIndexAdd(el, svgInv); });
+        ix.stale = false; ix.touched.clear();
+    }
 
     // Is `el` excluded from snapping? `excludeEl` may be a single element or a Set.
     function isSnapExcluded(excludeEl, el) {
@@ -694,31 +806,28 @@
 
     // Nearest snap node to a USER-space point, within ~10px (svg-user), or null.
     // `excludeEl` (element or Set) is never returned — never snap to the dragged geometry.
-    function findSnapNodeUser(ux, uy, excludeEl) {
-        if (!penSnapNodes.length) return null;
+    function findSnapNodeUser(ux, uy, excludeEl, maxD) {
+        if (!penSnapGrid || !snapIndex.count) return null;
         const tol = 10 / zoomLevel;
-        let best = null, bestD = tol;
-        if (!penSnapGrid) {                          // fallback: linear scan
-            for (const n of penSnapNodes) {
-                if (isSnapExcluded(excludeEl, n.el)) continue;
+        let best = null, bestD = maxD != null ? Math.min(maxD, tol) : tol;
+        const consider = (bucket) => {
+            for (const n of bucket) {
                 const d = Math.hypot(n.ux - ux, n.uy - uy);
-                if (d <= bestD) { bestD = d; best = n; }
+                if (d <= bestD && !isSnapExcluded(excludeEl, n.el)) { bestD = d; best = n; }
             }
+        };
+        // Only inspect the grid cells that can hold a node within reach.
+        const cell = penSnapCell, reach = bestD;
+        const x0 = Math.floor((ux - reach) / cell), x1 = Math.floor((ux + reach) / cell);
+        const y0 = Math.floor((uy - reach) / cell), y1 = Math.floor((uy + reach) / cell);
+        if ((x1 - x0 + 1) * (y1 - y0 + 1) >= penSnapGrid.size) {   // zoomed far out: fewer cells than slots to probe
+            for (const bucket of penSnapGrid.values()) consider(bucket);
             return best;
         }
-        // Only inspect the ring of grid cells that can hold a node within `tol`.
-        const cell = penSnapCell;
-        const ring = Math.max(1, Math.ceil(tol / cell));
-        const cx = Math.floor(ux / cell), cy = Math.floor(uy / cell);
-        for (let gx = cx - ring; gx <= cx + ring; gx++) {
-            for (let gy = cy - ring; gy <= cy + ring; gy++) {
-                const bucket = penSnapGrid.get(gx + ',' + gy);
-                if (!bucket) continue;
-                for (const n of bucket) {
-                    if (isSnapExcluded(excludeEl, n.el)) continue;
-                    const d = Math.hypot(n.ux - ux, n.uy - uy);
-                    if (d <= bestD) { bestD = d; best = n; }
-                }
+        for (let gx = x0; gx <= x1; gx++) {
+            for (let gy = y0; gy <= y1; gy++) {
+                const bucket = penSnapGrid.get(gx * 4194304 + gy);
+                if (bucket) consider(bucket);
             }
         }
         return best;
@@ -730,60 +839,18 @@
         return findSnapNodeUser(u.x, u.y, excludeEl);
     }
 
-    // Current snap nodes of a SINGLE element in svg-user coords (mirrors collectSnapNodes
-    // per type, using the element's live transform). Open-path endpoints carry openEnd.
-    function elementSnapNodes(el) {
-        const svg = getSvg(); if (!svg || !el) return [];
-        const svgCTM = svg.getScreenCTM(); if (!svgCTM) return [];
-        const m = el.getScreenCTM(); if (!m) return [];
-        const M = svgCTM.inverse().multiply(m);
-        const toU = (lx, ly) => ({ ux: M.a*lx + M.c*ly + M.e, uy: M.b*lx + M.d*ly + M.f });
-        const out = [];
-        if (el.tagName === 'path') {
-            const cmds = toAbsolute(parsePath(el.getAttribute('d') || ''));
-            const hasZ = cmds.some(c => c.type === 'Z');
-            let lastDrawable = -1; cmds.forEach((c, i) => { if (c.type !== 'Z') lastDrawable = i; });
-            cmds.forEach((c, i) => {
-                if (c.type === 'Z') return;
-                const a = anchorOf(c);
-                let openEnd = null;
-                if (!hasZ) { if (i === 0) openEnd = 'start'; else if (i === lastDrawable) openEnd = 'end'; }
-                const u = toU(a.x, a.y); out.push({ ux: u.ux, uy: u.uy, el, openEnd, cmdIdx: i });
-            });
-        } else if (el.tagName === 'rect') {
-            const x = +el.getAttribute('x')||0, y = +el.getAttribute('y')||0, w = +el.getAttribute('width')||0, h = +el.getAttribute('height')||0;
-            [[x,y],[x+w,y],[x,y+h],[x+w,y+h]].forEach(([lx,ly]) => { const u = toU(lx,ly); out.push({ ux:u.ux, uy:u.uy, el, openEnd:null }); });
-        } else if (el.tagName === 'circle') {
-            const cx = +el.getAttribute('cx')||0, cy = +el.getAttribute('cy')||0, rr = +el.getAttribute('r')||0;
-            [[cx+rr,cy],[cx-rr,cy],[cx,cy+rr],[cx,cy-rr]].forEach(([lx,ly]) => { const u = toU(lx,ly); out.push({ ux:u.ux, uy:u.uy, el, openEnd:null }); });
-        } else if (el.tagName === 'ellipse') {
-            const cx = +el.getAttribute('cx')||0, cy = +el.getAttribute('cy')||0, rx = +el.getAttribute('rx')||0, ry = +el.getAttribute('ry')||0;
-            [[cx+rx,cy],[cx-rx,cy],[cx,cy+ry],[cx,cy-ry]].forEach(([lx,ly]) => { const u = toU(lx,ly); out.push({ ux:u.ux, uy:u.uy, el, openEnd:null }); });
-        } else if (el.tagName === 'line') {
-            const x1 = +el.getAttribute('x1')||0, y1 = +el.getAttribute('y1')||0, x2 = +el.getAttribute('x2')||0, y2 = +el.getAttribute('y2')||0;
-            let u = toU(x1,y1); out.push({ ux:u.ux, uy:u.uy, el, openEnd:'start' });
-            u = toU(x2,y2); out.push({ ux:u.ux, uy:u.uy, el, openEnd:'end' });
-        }
-        return out;
-    }
-    // Nearest (elNode, targetNode) within tol between el's nodes and OTHER elements' nodes.
-    function findElementSnapPair(el) {
-        const tol = 10 / zoomLevel; let best = null, bestD = tol;
-        for (const en of elementSnapNodes(el)) {
-            const t = findSnapNodeUser(en.ux, en.uy, el);
-            if (t) { const d = Math.hypot(t.ux - en.ux, t.uy - en.uy); if (d <= bestD) { bestD = d; best = { el: en, target: t }; } }
-        }
-        return best;
-    }
-    // Same, for a whole group: any selected element's node vs. any non-selected node.
-    function findGroupSnapPair() {
-        const tol = 10 / zoomLevel; let best = null, bestD = tol;
-        const sel = new Set(selection);
-        for (const el of selection) {
-            for (const en of elementSnapNodes(el)) {
-                const t = findSnapNodeUser(en.ux, en.uy, sel);
-                if (t) { const d = Math.hypot(t.ux - en.ux, t.uy - en.uy); if (d <= bestD) { bestD = d; best = { el: en, target: t }; } }
-            }
+    // Closest (member node, target node) pair within tolerance between the shapes being
+    // dragged and everything else. `members` are the dragged shapes' snap nodes as they were
+    // when the drag started (see dragSnapMembers); (dx,dy) is how far they have moved since.
+    function findDragSnapPair(members, dx, dy, exclude) {
+        let best = null, bestD = 10 / zoomLevel;
+        for (const mn of members) {
+            const ux = mn.ux + dx, uy = mn.uy + dy;
+            const t = findSnapNodeUser(ux, uy, exclude, bestD);
+            if (!t) continue;
+            bestD = Math.hypot(t.ux - ux, t.uy - uy);
+            best = { el: { ux, uy, el: mn.el, openEnd: mn.openEnd, cmdIdx: mn.cmdIdx }, target: t };
+            if (bestD === 0) break;          // cannot do better than exactly on a node
         }
         return best;
     }
@@ -937,46 +1004,153 @@
     }
 
     // =============================================================
-    //  HISTORY  (whole-SVG innerHTML snapshots)
+    //  HISTORY  (whole-drawing snapshots that share their unchanged parts)
     // =============================================================
+    // The drawing's markup as a list of pieces, in document order: one piece per element that
+    // has no child elements (its whole outerHTML), an opening and a closing piece around the
+    // children of one that has, and one per text/comment node. Joined, they are the markup.
+    // `index` maps each single-piece element to its position, so one changed shape can be
+    // re-serialized on its own.
+    function markupPieces(root) {
+        const c = [], index = new Map();
+        let xs = null;
+        const escapeText = (t) => /[&<>]/.test(t) ? t.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;') : t;
+        const walk = (parent) => {
+            for (let n = parent.firstChild; n; n = n.nextSibling) {
+                if (n.nodeType === 1) {
+                    if (!n.firstElementChild) { index.set(n, c.length); c.push(n.outerHTML); continue; }
+                    const shell = n.cloneNode(false).outerHTML;            // "<g …></g>"
+                    const cut = shell.lastIndexOf('</');
+                    c.push(shell.slice(0, cut)); walk(n); c.push(shell.slice(cut));
+                }
+                else if (n.nodeType === 3 || n.nodeType === 4) c.push(escapeText(n.data));
+                else if (n.nodeType === 8) c.push('<!--' + n.data + '-->');
+                else c.push((xs || (xs = new XMLSerializer())).serializeToString(n));
+            }
+        };
+        walk(root);
+        return { c, index };
+    }
     const HistoryManager = {
         undo: [], redo: [], pending: null, limit: 120,
+        // A snapshot is the drawing's markup as a list of pieces (see markupPieces). A piece
+        // that did not change is the SAME string object as in the snapshot before, so an undo
+        // step costs only what it changed (it used to be a full copy: ~5 MB a step on a large
+        // drawing), and taking it costs only the shapes that changed.
+        refs: new Map(), chars: 0, maxChars: 64e6,   // pieces held by undo/redo, and their total size
+        // What changed since `last` was taken? A MutationObserver answers that:
+        //   nothing        → the snapshot IS `last` (free): the "after" of one edit is reused
+        //                    as the "before" of the next;
+        //   some shapes    → copy `last` and re-serialize just those (`dirty`);
+        //   the structure  → serialize everything (`structural`), still sharing equal pieces.
+        last: null, lastSvg: null, index: null, changed: true, structural: true, dirty: new Set(), watcher: null,
+        noteChanges(records) {
+            const plain = (cls) => (cls || '').split(/\s+/).filter(t => t && t !== 'canvas-selected').join(' ');
+            for (const r of records) {
+                if (this.changed && this.structural) return;      // already the worst case
+                // The selection mark comes and goes on the live elements; it is not a change to the drawing.
+                if (r.type === 'attributes' && r.attributeName === 'class' && plain(r.oldValue) === plain(r.target.getAttribute('class'))) continue;
+                this.changed = true;
+                if (r.type !== 'attributes') { this.structural = true; continue; }
+                const t = r.target;
+                if (t === this.lastSvg) continue;                 // the root's own attributes are read fresh each time
+                if (this.index && this.index.has(t)) this.dirty.add(t);
+                else this.structural = true;                      // e.g. a group's own attributes: not a single piece
+            }
+        },
+        watch() {
+            if (this.watcher) { this.noteChanges(this.watcher.takeRecords()); return; }
+            this.watcher = new MutationObserver(records => this.noteChanges(records));
+            this.watcher.observe(svgSandbox, { subtree: true, childList: true, characterData: true, attributes: true, attributeOldValue: true });
+        },
+        // The drawing is known to equal snapshot `st` from here on (it was just taken or restored).
+        // `index` is null after a restore: the elements are new, so the next change re-reads everything.
+        settle(st, svg, index) {
+            if (this.watcher) this.watcher.takeRecords();
+            this.last = st; this.lastSvg = svg; this.index = index;
+            this.changed = false; this.structural = !index; this.dirty.clear();
+        },
         snap() {
             const s = getSvg();
-            if (!s) return '';
-            const inner = withoutSelectionMarks(() => s.innerHTML);   // selection is not document state
-            return JSON.stringify({ i: inner, vb: s.getAttribute('viewBox') || '', w: s.getAttribute('width') || '', h: s.getAttribute('height') || '',
-                ow: s.getAttribute('data-vs-width') || '', oh: s.getAttribute('data-vs-height') || '' });
+            if (!s) return null;
+            this.watch();
+            if (!this.changed && this.last && this.lastSvg === s) return this.last;
+            let c, index = this.index;
+            if (!this.structural && this.last && this.lastSvg === s && index) {
+                c = this.last.c.slice();
+                for (const el of this.dirty) c[index.get(el)] = cleanOuterHTML(el);   // selection is not document state
+            } else {
+                const fresh = withoutSelectionMarks(() => markupPieces(s));
+                c = fresh.c; index = fresh.index;
+                if (this.last) {             // equal pieces → the very same strings as the snapshot before
+                    const pool = new Map();
+                    for (const piece of this.last.c) pool.set(piece, piece);
+                    for (let i = 0; i < c.length; i++) { const known = pool.get(c[i]); if (known !== undefined) c[i] = known; }
+                }
+            }
+            const st = { c, vb: s.getAttribute('viewBox') || '', w: s.getAttribute('width') || '', h: s.getAttribute('height') || '',
+                ow: s.getAttribute('data-vs-width') || '', oh: s.getAttribute('data-vs-height') || '' };
+            this.settle(st, s, index);       // (lifting the selection marks above is not a change either)
+            return st;
         },
+        same(a, b) {
+            if (a === b || !a || !b) return a === b;
+            if (a.vb !== b.vb || a.w !== b.w || a.h !== b.h || a.ow !== b.ow || a.oh !== b.oh || a.c.length !== b.c.length) return false;
+            for (let i = 0; i < a.c.length; i++) if (a.c[i] !== b.c[i]) return false;
+            return true;
+        },
+        // Stack bookkeeping: count each distinct piece once, however many snapshots hold it.
+        hold(stack, st) {
+            if (!st) return;
+            for (const piece of st.c) { const n = this.refs.get(piece) || 0; if (!n) this.chars += piece.length; this.refs.set(piece, n + 1); }
+            this.chars += st.c.length * 8;
+            stack.push(st);
+        },
+        release(st) {
+            if (!st) return st;
+            for (const piece of st.c) { const n = this.refs.get(piece); if (n > 1) this.refs.set(piece, n - 1); else { this.refs.delete(piece); this.chars -= piece.length; } }
+            this.chars -= st.c.length * 8;
+            return st;
+        },
+        pushUndo(st) {
+            this.hold(this.undo, st);
+            // Bounded by count AND by memory, oldest steps first (the latest step always stays).
+            while (this.undo.length > this.limit || (this.chars > this.maxChars && this.undo.length > 1)) this.release(this.undo.shift());
+        },
+        clearRedo() { while (this.redo.length) this.release(this.redo.pop()); },
         record() {                                   // call BEFORE a discrete mutation
             if (this.liveOpen) this.commitLive();     // a slider/picker edit still open comes first
-            const s = this.snap();
-            this.undo.push(s);
-            if (this.undo.length > this.limit) this.undo.shift();
-            this.redo = [];
+            this.pushUndo(this.snap());
+            this.clearRedo();
             documentDirty = true;
             this.updateButtons();
             AutoSave.scheduleSave();
         },
-        begin() { if (this.liveOpen) this.commitLive(); this.pending = this.snap(); },      // drag start
-        cancel() { this.pending = null; },            // the gesture turned out to be a plain click
+        // Drag start. With `lazy`, the "before" snapshot is not taken until the drag really
+        // moves something (see touch): a press that turns out to be a click costs nothing.
+        begin(lazy) {
+            if (this.liveOpen) this.commitLive();
+            this.lazy = !!lazy;
+            this.pending = lazy ? null : this.snap();
+        },
+        touch() { if (this.lazy) { this.lazy = false; this.pending = this.snap(); } },   // call BEFORE the first change of a lazy drag
+        cancel() { this.pending = null; this.lazy = false; },   // the gesture turned out to be a plain click
         commit() {                                    // drag end
-            if (this.pending != null && this.pending !== this.snap()) {
-                this.undo.push(this.pending);
-                if (this.undo.length > this.limit) this.undo.shift();
-                this.redo = [];
+            if (!this.lazy && this.pending != null && !this.same(this.pending, this.snap())) {
+                this.pushUndo(this.pending);
+                this.clearRedo();
                 documentDirty = true;
                 this.updateButtons();
                 AutoSave.scheduleSave();
             }
-            this.pending = null;
+            this.pending = null; this.lazy = false;
         },
         undoAction() {
             if (dragMode) return;                     // never under an in-progress drag (its snapshot would go stale)
             if (this.liveOpen) this.commitLive();
             if (!this.undo.length) return;
-            this.redo.push(this.snap());
-            this.restore(this.undo.pop());
+            this.hold(this.redo, this.snap());
+            this.restore(this.release(this.undo.pop()));
             documentDirty = true;
             showToast('Action undone');
             AutoSave.scheduleSave();
@@ -985,23 +1159,23 @@
             if (dragMode) return;
             if (this.liveOpen) this.commitLive();
             if (!this.redo.length) return;
-            this.undo.push(this.snap());
-            this.restore(this.redo.pop());
+            this.hold(this.undo, this.snap());
+            this.restore(this.release(this.redo.pop()));
             documentDirty = true;
             showToast('Action redone');
             AutoSave.scheduleSave();
         },
-        restore(state) {
-            const svg = getSvg(); if (!svg) return;
-            let data; try { data = JSON.parse(state); } catch { data = { i: state }; }
+        restore(data) {
+            const svg = getSvg(); if (!svg || !data) return;
             const keepId = selectedPath ? selectedPath.id : null;
             const wasCanvas = canvasSelected;
-            svg.innerHTML = data.i || '';
+            svg.innerHTML = data.c.join('');
             if (data.vb) { svg.setAttribute('viewBox', data.vb); handlesOverlay.setAttribute('viewBox', data.vb); }
             if (data.w) svg.setAttribute('width', data.w);
             if (data.h) svg.setAttribute('height', data.h);
             if (data.ow) svg.setAttribute('data-vs-width', data.ow); else svg.removeAttribute('data-vs-width');
             if (data.oh) svg.setAttribute('data-vs-height', data.oh); else svg.removeAttribute('data-vs-height');
+            this.watch(); this.settle(data, svg, null);   // the drawing now matches this snapshot
             selectedPath = null; selectedHandle = null; canvasSelected = false; selection = []; clearHandlesOverlay();
             clearSegmentSelection();
             hideMultiPanel();
@@ -1012,10 +1186,16 @@
             else { selectionPlaceholder.classList.remove('hidden'); propertiesCard.classList.add('hidden'); }
             this.updateButtons();
         },
-        reset() { this.undo = []; this.redo = []; this.pending = null; this.liveOpen = false; documentDirty = false; this.updateButtons(); },
+        reset() {
+            this.undo = []; this.redo = []; this.pending = null; this.lazy = false; this.liveOpen = false;
+            this.refs = new Map(); this.chars = 0;
+            this.last = null; this.lastSvg = null; this.index = null; this.changed = this.structural = true; this.dirty.clear();
+            documentDirty = false; this.updateButtons();
+        },
         // Coalesce a continuous edit (slider/picker drag) into ONE undo entry
         liveOpen: false,
-        beginLive() { if (!this.liveOpen) { this.pending = this.snap(); this.liveOpen = true; } },
+        lazy: false,
+        beginLive() { if (!this.liveOpen) { this.lazy = false; this.pending = this.snap(); this.liveOpen = true; } },
         commitLive() { if (this.liveOpen) { this.commit(); this.liveOpen = false; } },
         updateButtons() { btnUndo.disabled = !this.undo.length; btnRedo.disabled = !this.redo.length; }
     };
@@ -1194,6 +1374,7 @@
         // drawing is loaded, then record them (see uniquifyIds).
         ensureCanvasPanel(); ensureMultiPanel(); ensureSegmentPanel();
         capturePageIds();
+        primeScriptClasses();
         AutoSave.open().then(() => checkSavedOnSplash()).catch(() => {});
         document.getElementById('btn-continue-saved').addEventListener('click', openSavedPanel);
         document.getElementById('btn-open-saved-top').addEventListener('click', openSavedPanel);
@@ -1259,6 +1440,9 @@
         syncCanvasDataUI();
         requestAnimationFrame(zoomToFit);
         HistoryManager.reset();
+        // Index the snap targets while the browser is idle, so the first press on a shape of
+        // a big drawing does not have to wait for it.
+        (window.requestIdleCallback || setTimeout)(() => { if (getSvg() === mainSvg && !dragMode) refreshSnapTargets(); });
 
         if (resumeSessionId) {
             AutoSave.sessionId = resumeSessionId;
@@ -1917,14 +2101,17 @@
         if (selection.length < 2) return;
 
         // Per-element dashed outlines (so each selected shape keeps its real stroke visible)
+        const frag = document.createDocumentFragment();
         selection.forEach(el => {
             const o = buildOutlineShape(el);
             if (!o) return;
             const g = createNS('g');
             const tf = el.getAttribute('transform'); if (tf) g.setAttribute('transform', tf);
             g.appendChild(o);
-            handlesOverlay.appendChild(g);
+            frag.appendChild(g);
+            multiOutlines.push({ el, g });
         });
+        handlesOverlay.appendChild(frag);
 
         let l = Infinity, t = Infinity, r = -Infinity, b = -Infinity;
         selection.forEach(el => { const cr = el.getBoundingClientRect(); l = Math.min(l, cr.left); t = Math.min(t, cr.top); r = Math.max(r, cr.right); b = Math.max(b, cr.bottom); });
@@ -1935,6 +2122,14 @@
         rect.setAttribute('width', Math.abs(p2.x - p1.x)); rect.setAttribute('height', Math.abs(p2.y - p1.y));
         rect.setAttribute('class', 'multi-frame');
         handlesOverlay.appendChild(rect);
+        multiFrame = { el: rect, x: Math.min(p1.x, p2.x), y: Math.min(p1.y, p2.y) };
+    }
+    // The selected shapes all moved by (dx,dy) since the overlay was drawn: carry the outlines
+    // and the frame along instead of rebuilding every one of them on each mouse step.
+    function shiftMultiSelection(dx, dy) {
+        if (!multiFrame || !multiOutlines.length) { drawMultiSelection(); return; }
+        for (const o of multiOutlines) o.g.setAttribute('transform', o.el.getAttribute('transform') || '');
+        multiFrame.el.setAttribute('x', multiFrame.x + dx); multiFrame.el.setAttribute('y', multiFrame.y + dy);
     }
 
     function ensureMultiPanel() {
@@ -2098,7 +2293,9 @@
         handlesOverlay.replaceChildren();
         overlayGroup = null; outlineDom = null;
         anchorDoms = []; controlDoms = []; arcDoms = []; lineRecs = [];
-        overlaySig = '';
+        overlaySig = ''; selectedAnchorDom = null; handleCull = null;
+        multiOutlines = []; multiFrame = null;
+        snapHighlightEl = null;
     }
 
     function buildHandles(el) {
@@ -2219,13 +2416,34 @@
                (selectedPath ? selectedPath.tagName : '') + '|' + (selectedSegment ? 's' : '');
     }
 
+    // A path with thousands of nodes gets handles only for the part of it that is on screen
+    // (plus a screen's width around it), so editing a detail of a huge path costs what the
+    // detail costs. Smaller shapes always get every handle. The area is in the shape's own
+    // coordinates; updateViewportScale redraws once the view leaves it.
+    const HANDLE_CULL_MIN = 600;
+    let handleCull = null;                  // { x0, y0, x1, y1 } the handles were built for, or null = all of them
+    function handleViewRect(pad) {
+        const M = selectedPath && elMatrices(selectedPath);
+        if (!M) return null;
+        const vp = document.getElementById('viewport-area').getBoundingClientRect();
+        let x0 = Infinity, y0 = Infinity, x1 = -Infinity, y1 = -Infinity;
+        for (const [sx, sy] of [[vp.left, vp.top], [vp.right, vp.top], [vp.left, vp.bottom], [vp.right, vp.bottom]]) {
+            const p = applyMatrix(M.inv, sx, sy);
+            x0 = Math.min(x0, p.x); y0 = Math.min(y0, p.y); x1 = Math.max(x1, p.x); y1 = Math.max(y1, p.y);
+        }
+        if (!isFinite(x0 + y0 + x1 + y1)) return null;   // degenerate transform: no culling
+        const px = (x1 - x0) * pad, py = (y1 - y0) * pad;
+        return { x0: x0 - px, y0: y0 - py, x1: x1 + px, y1: y1 + py };
+    }
+
     function drawHandles() {
         wireHandleOverlay();
         handlesOverlay.style.setProperty('--vk', 1 / zoomLevel);   // 1/zoom → constant-size chrome
         // reset ref bookkeeping (clearHandlesOverlay also does, but we rebuild g fresh here)
         overlayGroup = null; outlineDom = null;
         anchorDoms = []; controlDoms = []; arcDoms = []; lineRecs = [];
-        if (!selectedPath) { handlesOverlay.replaceChildren(); overlaySig = ''; return; }
+        selectedAnchorDom = null; multiOutlines = []; multiFrame = null; snapHighlightEl = null;
+        if (!selectedPath) { handlesOverlay.replaceChildren(); overlaySig = ''; handleCull = null; return; }
 
         // Build the whole overlay in a detached <g>, then attach once (single reflow).
         // Handles carry data-kind/data-idx so a single delegated listener on the overlay
@@ -2234,13 +2452,18 @@
         const tf = selectedPath.getAttribute('transform');
         if (tf) g.setAttribute('transform', tf);
         overlayGroup = g;
+        handleCull = (activeHandles.length + activeControls.length > HANDLE_CULL_MIN) ? handleViewRect(1) : null;
+        const cull = handleCull;
+        const shown = (x, y) => !cull || (x >= cull.x0 && x <= cull.x1 && y >= cull.y0 && y <= cull.y1);
 
         // Dashed selection outline first, so handles/controls render on top of it
         const outline = buildOutlineShape(selectedPath);
         if (outline) { g.appendChild(outline); outlineDom = outline; }
 
-        // Handles live in the (CSS-scaled) canvas, so divide every size by the
-        // zoom level to keep them a constant few pixels on screen at any zoom.
+        // Handles live in the (CSS-scaled) canvas, so every size is divided by the zoom level
+        // to stay a constant few pixels on screen. The stylesheet does that from --vk, so a
+        // zoom step restyles the handles instead of rebuilding them; the r attribute written
+        // here is only the fallback for engines without CSS geometry properties.
         const k = 1 / zoomLevel;
 
         // Node mode: control-point connector lines + control handles
@@ -2251,6 +2474,7 @@
                 if (mini) { const sp = createNS('path'); sp.setAttribute('d', mini); sp.setAttribute('class', 'segment-selected'); g.appendChild(sp); }
             }
             activeHandles.forEach((a, aIdx) => a.links.forEach(link => {
+                if (!shown(a.x, a.y)) return;
                 const c = activeCommands[link.cmdIdx];
                 const line = createNS('line');
                 line.setAttribute('x1', a.x); line.setAttribute('y1', a.y);
@@ -2260,9 +2484,9 @@
                 lineRecs.push({ el: line, aIdx, cmdIdx: link.cmdIdx, xi: link.xi, yi: link.yi });
             }));
             activeControls.forEach((cp, idx) => {
+                if (!shown(cp.x, cp.y)) return;
                 const c = createNS('circle');
                 c.setAttribute('cx', cp.x); c.setAttribute('cy', cp.y); c.setAttribute('r', 3.5 * k);
-                c.style.strokeWidth = (1.5 * k) + 'px';
                 c.setAttribute('class', 'control-handle');
                 c.setAttribute('data-kind', 'control'); c.setAttribute('data-idx', idx);
                 g.appendChild(c);
@@ -2272,7 +2496,6 @@
             activeArcHandles.forEach((ah, idx) => {
                 const s = 4 * k;
                 const r = createNS('rect');
-                r.style.strokeWidth = (1.5 * k) + 'px';
                 r.setAttribute('x', ah.x - s); r.setAttribute('y', ah.y - s);
                 r.setAttribute('width', s * 2); r.setAttribute('height', s * 2);
                 r.setAttribute('transform', `rotate(45 ${ah.x} ${ah.y})`);
@@ -2287,13 +2510,14 @@
         activeHandles.forEach((h, idx) => {
             const c = createNS('circle');
             const sel = selectedHandle && selectedHandle.kind === 'anchor' && selectedHandle.index === idx;
+            if (!sel && !shown(h.x, h.y)) return;
             c.setAttribute('cx', h.x); c.setAttribute('cy', h.y);
             c.setAttribute('r', (sel ? 5 : 4) * k);
-            c.style.strokeWidth = ((sel ? 3 : 2) * k) + 'px';
             c.setAttribute('class', 'node-handle' + (sel ? ' selected-node' : ''));
             c.setAttribute('data-kind', 'anchor'); c.setAttribute('data-idx', idx);
             g.appendChild(c);
             anchorDoms[idx] = c;
+            if (sel) selectedAnchorDom = c;
         });
 
         handlesOverlay.replaceChildren(g);
@@ -2303,25 +2527,40 @@
     // Move existing handle/line/outline elements to match the current geometry model
     // WITHOUT recreating them. Only valid when the structure is unchanged (same signature).
     function updateHandlePositionsInPlace() {
+        // Write only what changed: dragging one node of a long path moves a handful of
+        // handles, not all of them. (The last value written is remembered on the element.)
+        const put = (el, name, v) => { const seen = el._vs || (el._vs = {}); if (seen[name] !== v) { seen[name] = v; el.setAttribute(name, v); } };
         for (let i = 0; i < activeHandles.length; i++) {
             const h = activeHandles[i], el = anchorDoms[i];
-            if (el) { el.setAttribute('cx', h.x); el.setAttribute('cy', h.y); }
+            if (el) { put(el, 'cx', h.x); put(el, 'cy', h.y); }
         }
         for (let i = 0; i < activeControls.length; i++) {
             const cp = activeControls[i], el = controlDoms[i];
-            if (el) { el.setAttribute('cx', cp.x); el.setAttribute('cy', cp.y); }
+            if (el) { put(el, 'cx', cp.x); put(el, 'cy', cp.y); }
         }
         for (let i = 0; i < activeArcHandles.length; i++) {
             const ah = activeArcHandles[i], el = arcDoms[i];
-            if (el) { const s = 4 / zoomLevel; el.setAttribute('x', ah.x - s); el.setAttribute('y', ah.y - s); el.setAttribute('transform', `rotate(45 ${ah.x} ${ah.y})`); }
+            if (el) { const s = 4 / zoomLevel; put(el, 'x', ah.x - s); put(el, 'y', ah.y - s); put(el, 'transform', `rotate(45 ${ah.x} ${ah.y})`); }
         }
         for (const rec of lineRecs) {
             const a = activeHandles[rec.aIdx], c = activeCommands[rec.cmdIdx];
-            if (a && c) { rec.el.setAttribute('x1', a.x); rec.el.setAttribute('y1', a.y); rec.el.setAttribute('x2', c.args[rec.xi]); rec.el.setAttribute('y2', c.args[rec.yi]); }
+            if (a && c) { put(rec.el, 'x1', a.x); put(rec.el, 'y1', a.y); put(rec.el, 'x2', c.args[rec.xi]); put(rec.el, 'y2', c.args[rec.yi]); }
         }
         if (outlineDom && selectedPath && selectedPath.tagName === 'path') {
             outlineDom.setAttribute('d', selectedPath.getAttribute('d') || '');
         }
+    }
+    // Show which anchor is the selected node. When the overlay already shows this shape's
+    // handles, only the two circles involved are restyled (no rebuild of thousands of handles).
+    function showSelectedAnchor() {
+        if (!overlayGroup || !selectedPath || handleSignature() !== overlaySig) { drawHandles(); return; }
+        const idx = (selectedHandle && selectedHandle.kind === 'anchor') ? selectedHandle.index : -1;
+        const next = idx >= 0 ? (anchorDoms[idx] || null) : null;
+        if (selectedAnchorDom && selectedAnchorDom !== next) {
+            selectedAnchorDom.classList.remove('selected-node'); selectedAnchorDom.setAttribute('r', 4 / zoomLevel);
+        }
+        if (next) { next.classList.add('selected-node'); next.setAttribute('r', 5 / zoomLevel); }
+        selectedAnchorDom = next;
     }
 
     // One delegated mousedown listener for the whole handle overlay (handles carry
@@ -2345,7 +2584,25 @@
     // then nothing moves, and a release is a plain click: no move, no snap, no weld, no undo step.
     const DRAG_THRESHOLD = 3;
     let dragOrigin = null, dragMoved = false;
-    function armDrag(e) { dragOrigin = { x: e.clientX, y: e.clientY }; dragMoved = false; }
+    let dragSnap = null;                    // the dragged shapes' snap nodes as the drag began (see dragSnapMembers)
+    let snapRaf = 0;                        // pending frame for a throttled live snap search
+    function armDrag(e) { dragOrigin = { x: e.clientX, y: e.clientY }; dragMoved = false; dragSnap = null; holdCTMs(); }
+    // Snap nodes of the shapes being moved, read ONCE, before the first step of the drag
+    // changes anything. A move only translates them, so each step offsets these by the drag
+    // distance instead of re-parsing every dragged path.
+    function dragSnapMembers(els) {
+        if (!dragSnap) { dragSnap = { nodes: [], exclude: els.length === 1 ? els[0] : new Set(els) }; els.forEach(el => { for (const n of elementSnapNodes(el)) dragSnap.nodes.push(n); }); }
+        return dragSnap;
+    }
+    // Live snap highlight for a shape/group drag. A big selection has thousands of nodes to
+    // match, so its search runs at most once a frame; the release always searches exactly.
+    function liveDragSnap(dx, dy) {
+        if (!dragSnap) return;
+        const run = () => { snapRaf = 0; if (!dragSnap) return; const pair = findDragSnapPair(dragSnap.nodes, dragSnap.dx, dragSnap.dy, dragSnap.exclude); showSnapHighlight(pair && pair.target); };
+        dragSnap.dx = dx; dragSnap.dy = dy;
+        if (dragSnap.nodes.length <= 2000) run();
+        else if (!snapRaf) snapRaf = requestAnimationFrame(run);
+    }
     function dragHasMoved(e) {
         if (dragMoved) return true;
         if (!dragOrigin || Math.hypot(e.clientX - dragOrigin.x, e.clientY - dragOrigin.y) <= DRAG_THRESHOLD) return false;
@@ -2360,10 +2617,9 @@
         dragMode = 'anchor'; dragIndex = idx;
         selectedHandle = { kind: 'anchor', index: idx };
         clearSegmentSelection();                         // node & segment selection are mutually exclusive
-        document.body.classList.add('node-dragging');   // crosshair while dragging a node
         refreshSnapTargets();                            // snap/weld targets reflect current geometry
-        HistoryManager.begin();
-        drawHandles();
+        HistoryManager.begin(true);
+        showSelectedAnchor();
     }
     function startControlDrag(idx, e) {
         e.stopPropagation();
@@ -2371,7 +2627,7 @@
         hideModeNotice();
         didShapeInteract = true;
         dragMode = 'control'; dragIndex = idx;
-        HistoryManager.begin();
+        HistoryManager.begin(true);
     }
     function startArcRadiusDrag(idx, e) {
         e.stopPropagation();
@@ -2379,7 +2635,7 @@
         hideModeNotice();
         didShapeInteract = true;
         dragMode = 'arc-radius'; dragIndex = idx;
-        HistoryManager.begin();
+        HistoryManager.begin(true);
     }
 
     // ---------- drag move ----------
@@ -3349,21 +3605,23 @@
 
         // Shape / group / node drags wait for real movement (see DRAG_THRESHOLD).
         if (dragMode && !dragHasMoved(e)) return;
+        if (dragMode) HistoryManager.touch();   // the drag is real: take its "before" snapshot now
 
         if (dragMode === 'group') {
+            dragSnapMembers(selection);         // before anything moves
             const u = clientToSvgUser(e.clientX, e.clientY);
             let dx = u.x - groupDragStart.ux, dy = u.y - groupDragStart.uy;
             if (document.getElementById('snap-toggle').checked) { dx = Math.round(dx/10)*10; dy = Math.round(dy/10)*10; }
             groupDragStart.items.forEach(it => setTransformState(it.el, { tx: it.tx + dx, ty: it.ty + dy, deg: it.deg, sc: it.sc }));
-            drawMultiSelection();
-            const gpair = findGroupSnapPair();
-            showSnapHighlight(gpair && gpair.target);   // after drawMultiSelection (which wipes the overlay)
+            shiftMultiSelection(dx, dy);
+            liveDragSnap(dx, dy);
             return;
         }
 
         if (!selectedPath) return;
 
         if (dragMode === 'shape') {
+            dragSnapMembers([selectedPath]);    // before anything moves
             const u = clientToSvgUser(e.clientX, e.clientY);
             let tx = shapeDragStart.tx + (u.x - shapeDragStart.ux);
             let ty = shapeDragStart.ty + (u.y - shapeDragStart.uy);
@@ -3372,8 +3630,7 @@
             // Handles' local coords don't change during a translate — only the group transform.
             if (overlayGroup) overlayGroup.setAttribute('transform', selectedPath.getAttribute('transform') || '');
             else drawHandles();
-            const spair = findElementSnapPair(selectedPath);
-            showSnapHighlight(spair && spair.target);   // after the handle refresh so it survives
+            liveDragSnap(tx - shapeDragStart.tx, ty - shapeDragStart.ty);   // after the handle refresh so it survives
             // syncLiveCode() is deferred to drag end (see handleDragEnd)
         } else if (dragMode === 'anchor') {
             moveAnchor(dragIndex, clientToLocal(selectedPath, e.clientX, e.clientY));
@@ -3410,6 +3667,7 @@
     }
 
     function handleDragEnd(e) {
+        if (snapRaf) { cancelAnimationFrame(snapRaf); snapRaf = 0; }
         clearSnapHighlight();
         const hasPt = e && typeof e.clientX === 'number';
         // Released without really moving → it was a click. Selection already happened on
@@ -3420,7 +3678,7 @@
         else if (dragMode === 'group') {
             // Align-only: snap the whole group so the nearest member/target pair coincides (no merge).
             if (hasPt) {
-                const pair = findGroupSnapPair();
+                const pair = dragSnap && findDragSnapPair(dragSnap.nodes, dragSnap.dx, dragSnap.dy, dragSnap.exclude);
                 if (pair) {
                     const dx = pair.target.ux - pair.el.ux, dy = pair.target.uy - pair.el.uy;
                     selection.forEach(el => { const st = getTransformState(el); setTransformState(el, { tx: st.tx + dx, ty: st.ty + dy }); });
@@ -3447,7 +3705,7 @@
         else if (dragMode === 'arc-radius') { HistoryManager.commit(); showToast('Arc radius changed'); drawHandles(); syncLiveCode(); syncCanvasDataUI(); }
         else if (dragMode === 'shape') {
             if (selectedPath && hasPt) {
-                const pair = findElementSnapPair(selectedPath);
+                const pair = dragSnap && findDragSnapPair(dragSnap.nodes, dragSnap.dx, dragSnap.dy, dragSnap.exclude);
                 if (pair) {
                     // Translate so the paired nodes coincide.
                     const st = getTransformState(selectedPath);
@@ -3463,10 +3721,10 @@
         }
         else if (dragMode === 'canvas-resize') { HistoryManager.commit(); showToast('Canvas resized'); }
         if (dragMode === 'pan') document.getElementById('viewport-area').style.cursor = 'default';
-        document.body.classList.remove('node-dragging');
         marquePending = null;
         dragMode = null; dragIndex = null; shapeDragStart = null; canvasResizeStart = null; canvasResizeDir = null; groupDragStart = null;
-        dragOrigin = null; dragMoved = false;
+        dragOrigin = null; dragMoved = false; dragSnap = null;
+        releaseCTMs();
     }
 
     // =============================================================
@@ -3525,12 +3783,34 @@
         panX = ((leftBound - margin) / 2) / zoomLevel;
         panY = 0; updateViewportScale();
     }
+    let overlayZoom = 0;                    // zoom level the overlay's --vk was last set for
+    let viewportRaf = 0;                    // pending once-per-frame follow-up to a pan/zoom step
     function updateViewportScale() {
         document.getElementById('zoom-text').innerText = `${Math.round(zoomLevel * 100)}%`;
         canvasWrapper.style.transform = `scale(${zoomLevel}) translate(${panX}px, ${panY}px)`;
+        if (ctmHold) holdCTMs();                // the view moved under a drag: re-read its matrices
         if (canvasSelected && dragMode !== 'canvas-resize') drawCanvasHandles();
-        if (selectedPath && !dragMode) drawHandles();   // rescale node handles to stay constant on screen
-        positionDrawToolbar();
+        // Handles keep a constant size on screen through --vk (see vs.css), so a zoom step is a
+        // restyle and a pan is nothing at all. Rebuilding the overlay here made every wheel
+        // step of a pan re-create thousands of handles. Only arc handles carry their size in
+        // geometry and are redrawn when the zoom changes.
+        if (zoomLevel !== overlayZoom) {
+            overlayZoom = zoomLevel;
+            handlesOverlay.style.setProperty('--vk', 1 / zoomLevel);
+            if (selectedPath && !dragMode && arcDoms.length) drawHandles();
+        }
+        // Layout is read once per frame, not once per wheel event (several can arrive in a frame,
+        // and each read right after the transform/--vk write above forced a full layout).
+        if (!viewportRaf) viewportRaf = requestAnimationFrame(() => {
+            viewportRaf = 0;
+            positionDrawToolbar();
+            if (handleCull && selectedPath && !dragMode) {
+                // Scrolled past the handles that were built, or zoomed in so far that most of
+                // them are now off screen: build the set for this view.
+                const v = handleViewRect(0), c = handleCull;
+                if (v && (v.x0 < c.x0 || v.y0 < c.y0 || v.x1 > c.x1 || v.y1 > c.y1 || (c.x1 - c.x0) > 6 * (v.x1 - v.x0))) drawHandles();
+            }
+        });
     }
 
     // Pin the floating Draw Tools toolbar just outside the artboard's left edge, so it
@@ -3605,7 +3885,7 @@
                 dragMode = 'group';
                 armDrag(e);
                 refreshSnapTargets();          // targets reflect geometry before the group moves
-                HistoryManager.begin();
+                HistoryManager.begin(true);
                 return;
             }
 
@@ -3625,7 +3905,7 @@
             dragMode = 'shape';
             armDrag(e);
             refreshSnapTargets();              // targets reflect geometry before the element moves
-            HistoryManager.begin();
+            HistoryManager.begin(true);
         });
 
         // Clicks: draw-tool creation + empty artboard selects the CANVAS
@@ -3750,11 +4030,19 @@
             if (e.key === 'Enter' && currentMode === 'draw-arc') { e.preventDefault(); finishDrawingArc(false); return; }
             if (['ArrowUp','ArrowDown','ArrowLeft','ArrowRight'].includes(e.key) && (selectedPath || selection.length > 1)) {
                 e.preventDefault();
-                HistoryManager.record();
+                // One undo step per press, however long the key is held: the step opens here
+                // and closes on keyup (auto-repeat used to record a full snapshot per repeat).
+                if (!e.repeat) HistoryManager.commitLive();   // never folded into an edit that is still open
+                HistoryManager.beginLive();
                 if (selection.length > 1) nudgeSelection(e.key, e.shiftKey ? 10 : 1);
                 else nudgeSelectedElement(e.key, e.shiftKey ? 10 : 1);
+                nudgeOpen = true;
                 return;
             }
+        });
+        let nudgeOpen = false;
+        window.addEventListener('keyup', (e) => {
+            if (nudgeOpen && e.key.startsWith('Arrow')) { nudgeOpen = false; HistoryManager.commitLive(); }
         });
 
         // Sidebar collapse / restore
@@ -3972,9 +4260,9 @@
         } else {
             clearCanvasSelection();
             clearHandlesOverlay();
-            if (mode === 'draw-path')    { penSnapNodes = collectSnapNodes(); noticeText.innerText = 'Path Tool: click to place points · click an existing node (square) to connect · click the first point or another end to close · Esc/Enter to finish'; }
-            if (mode === 'draw-line')    { penSnapNodes = collectSnapNodes(); noticeText.innerText = 'Line: click the start, move, then click the end · snap onto another line to join them into a path · Esc to cancel'; }
-            if (mode === 'draw-arc')     { penSnapNodes = collectSnapNodes(); noticeText.innerText = 'Arc Tool: click points to chain arcs · snap to existing nodes to connect · click the first point or another end to close · Esc/Enter to finish'; }
+            if (mode === 'draw-path')    { refreshSnapTargets(); noticeText.innerText = 'Path Tool: click to place points · click an existing node (square) to connect · click the first point or another end to close · Esc/Enter to finish'; }
+            if (mode === 'draw-line')    { refreshSnapTargets(); noticeText.innerText = 'Line: click the start, move, then click the end · snap onto another line to join them into a path · Esc to cancel'; }
+            if (mode === 'draw-arc')     { refreshSnapTargets(); noticeText.innerText = 'Arc Tool: click points to chain arcs · snap to existing nodes to connect · click the first point or another end to close · Esc/Enter to finish'; }
             if (mode === 'draw-rect')    { noticeText.innerText = 'Rectangle: click to set a corner, move the mouse, then click again to finish · Esc to cancel'; }
             if (mode === 'draw-circle')  { noticeText.innerText = 'Circle: click to set the center, move the mouse, then click again to set the radius · Esc to cancel'; }
             if (mode === 'draw-ellipse') { noticeText.innerText = 'Ellipse: click to set the center, move the mouse, then click again to set the size · Esc to cancel'; }

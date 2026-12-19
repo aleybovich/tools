@@ -132,3 +132,66 @@ test('Delete with a dialog open does not delete the shape behind it', async ({ p
   await expect(page.locator('#export-modal')).toBeHidden();
   await expect(H.shapes(page)).toHaveCount(1);
 });
+
+test('undo and redo across mixed edits bring back the exact drawing each time', async ({ page }) => {
+  // Nested groups, text with entities, a comment and a gradient: everything a snapshot must carry.
+  await H.importSvg(page, H.svgDoc(
+    `<title>Mixed &amp; matched</title>
+     <!-- a comment that must survive -->
+     <defs><linearGradient id="grad"><stop offset="0" stop-color="#ff0000"/><stop offset="1" stop-color="#0000ff"/></linearGradient></defs>
+     <rect id="box" x="60" y="60" width="80" height="80" fill="url(#grad)"/>
+     <g id="outer" opacity="0.9"><g id="inner"><circle id="dot" cx="300" cy="120" r="40" fill="#22c55e"/></g>
+       <text id="label" x="250" y="300" font-size="20">a &amp; b &lt;c&gt;</text></g>
+     <path id="tri" d="M 100 300 L 200 300 L 150 400 Z" fill="#f59e0b"/>`));
+  await H.selectMode(page);
+  const mod = process.platform === 'darwin' ? 'Meta' : 'Control';
+  const undo = () => page.locator('#action-undo').click();
+  const redo = () => page.locator('#action-redo').click();
+  const snap = async () => { const t = await H.exportSvgText(page); await page.keyboard.press('Escape'); return t; };
+
+  const e0 = await snap();
+  expect(e0).toContain('a &amp; b &lt;c&gt;');
+  expect(e0).toContain('a comment that must survive');
+
+  // 1: drag the rect (one shape's attributes change)
+  const from = await H.userToClient(page, 100, 100), to = await H.userToClient(page, 100, 200);
+  await page.mouse.move(from.x, from.y);
+  await page.mouse.down();
+  await page.mouse.move(to.x, to.y, { steps: 6 });
+  await page.mouse.up();
+  const e1 = await snap();
+  expect(e1).not.toBe(e0);
+
+  // 2: delete the circle inside the nested group (the structure changes)
+  await H.clickAt(page, 300, 120);
+  await page.keyboard.press('Delete');
+  await expect(page.locator('#dot')).toHaveCount(0);
+  const e2 = await snap();
+
+  // 3: nudge the triangle
+  await H.clickAt(page, 150, 330);
+  await page.keyboard.press('Shift+ArrowRight');
+  const e3 = await snap();
+  expect(new Set([e0, e1, e2, e3]).size).toBe(4);
+
+  await undo(); expect(await snap()).toBe(e2);
+  await undo(); expect(await snap()).toBe(e1);
+  await expect(page.locator('#dot')).toHaveCount(1);
+  await undo(); expect(await snap()).toBe(e0);
+  await expect(page.locator('#action-undo')).toBeDisabled();
+  await redo(); await redo(); await redo();
+  expect(await snap()).toBe(e3);
+  await expect(page.locator('#action-redo')).toBeDisabled();
+
+  // Step back once, make a different edit, and step back again: still exactly state 2.
+  await undo();
+  await H.clickAt(page, 150, 330);
+  await page.keyboard.press('ArrowUp');
+  await page.keyboard.press('ArrowUp');
+  await expect(page.locator('#action-redo')).toBeDisabled();
+  await page.keyboard.press(`${mod}+z`);
+  await page.keyboard.press(`${mod}+z`);
+  expect(await snap()).toBe(e2);
+  await undo(); await undo();
+  expect(await snap()).toBe(e0);
+});
