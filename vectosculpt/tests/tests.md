@@ -88,11 +88,29 @@ make test-report  # open the last HTML report
 - **undo/redo are disabled on a fresh canvas** — both buttons start disabled with no history.
 - **undo removes the last drawn shape; redo restores it** — undo/redo buttons revert and re-apply a draw.
 - **keyboard undo (Ctrl/Cmd+Z) reverts an edit** — the keyboard shortcut undoes the last action.
+- **undo does not leave a stale selection mark on a previously selected shape** — undoing an edit of A while B is selected leaves only B marked; Escape then clears every mark.
 
-### file.spec.js — import / export
+### file.spec.js — import / export / saved images
 - **importing an SVG loads its shapes onto the canvas** — importing the fixture places its rect/circle/path (by id) on the artboard.
 - **the export dialog opens** — the Export button opens the export modal.
+- **export keeps class and style attributes and drops only the editor's selection mark** — the downloaded SVG still has `<style>`, `class` and `style`, has no `canvas-selected`, and the live selection is untouched.
+- **a layer hidden with the eye icon stays hidden in the export** — the downloaded SVG keeps `display:none` on the hidden layer.
+- **toggling outline mode on and off leaves the drawing untouched** — outline view restyles shapes on screen but the SVG markup is byte-identical before, during and after.
+- **opening another file keeps the latest edits of the current drawing** — draw, import another file immediately; both drawings are in Saved Images and the first still has the new shape.
+- **a resumed saved image has nothing marked as selected** — reopening a save made while a shape was selected shows no selection.
+- **closing Saved Images empties the thumbnail grid** — the panel leaves no thumbnails in the DOM once closed.
+- **a failed autosave is reported instead of showing "Saved"** — with database writes failing (stubbed), the indicator reads "Not saved".
+- **a file that is not an SVG leaves the current drawing in place** — importing garbage shows the error dialog and the canvas keeps its shapes.
+- **editor leftovers in files saved by older versions are cleaned on load** — a stale `canvas-selected` class, `data-_of` and stuck outline styles are removed; the author's own classes survive.
+
+### security.spec.js — untrusted SVG content
+Each payload sets `data-xss` on `<html>` if it ever runs; every test asserts it never appears.
+- **importing an SVG never runs its event handlers or scripts** — `onload`, `<script>`, `<image onerror>`, `<foreignObject>` HTML, `onmousedown`/`onclick`, SMIL `onbegin` and `javascript:` links are all inert; harmless shapes survive.
+- **a sloppy (non-XML) SVG is still imported, and still sanitised** — unquoted attributes fall back to lenient parsing with the same cleaning.
+- **markup in an element id or colour is shown as text in the layer list, not rendered** — ids/fills/strokes containing HTML appear as literal text.
+- **a saved image cannot run script when Saved Images is opened** — thumbnails are `<img>` elements; an edit + undo round trip (history snapshot) is covered too.
+- **event handlers typed into Raw Code are dropped when applied** — an `onmousedown` pasted into Raw Code is removed on Apply.
 
 ---
 
-_Total: 40 tests across 9 spec files._
+_Total: 55 tests across 10 spec files._

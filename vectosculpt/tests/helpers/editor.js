@@ -287,8 +287,42 @@ async function anchorCount(page) {
   return page.locator('#handles-overlay [data-kind="anchor"]').count();
 }
 
+// ---------------------------------------------------------------------------
+// Files (real file-input import, real download export)
+// ---------------------------------------------------------------------------
+
+/** Import an SVG given as a string through the real file input. */
+async function importSvg(page, svgText, name = 'import.svg') {
+  await page.setInputFiles('#svg-import', {
+    name,
+    mimeType: 'image/svg+xml',
+    buffer: Buffer.from(svgText, 'utf8'),
+  });
+  await expect(page.locator('#svg-sandbox svg')).toBeVisible();
+}
+
+/** Wrap inner markup in a 500x500 SVG document (same coordinate model as the blank canvas). */
+function svgDoc(inner, attrs = 'viewBox="0 0 500 500" width="500" height="500"') {
+  return `<svg xmlns="http://www.w3.org/2000/svg" ${attrs}>${inner}</svg>`;
+}
+
+/** Export through the real dialog and return the downloaded SVG file's text. */
+async function exportSvgText(page) {
+  await page.locator('#btn-export').click();
+  await page.locator('.export-fmt-btn[data-fmt="svg"]').click();
+  const [download] = await Promise.all([
+    page.waitForEvent('download'),
+    page.locator('#export-confirm').click(),
+  ]);
+  const fs = require('fs');
+  return fs.readFileSync(await download.path(), 'utf8');
+}
+
 module.exports = {
   APP_URL,
+  importSvg,
+  svgDoc,
+  exportSvgText,
   VB,
   bootBlankCanvas,
   svgBox,

@@ -1,5 +1,37 @@
 # Changelog
 
+## v2.2.1
+
+### Fixes
+
+- **Opening an SVG can no longer run code hidden inside it.** SVG files can carry
+  scripts and event handlers. Imported files, saved images and anything pasted
+  into Raw Code are now cleaned before they reach the page: scripts, embedded
+  HTML, `on…` handlers and `javascript:` links are removed. Thumbnails in Saved
+  Images are shown as plain pictures, and layer names and colours taken from a
+  file are always treated as text.
+- **Exports keep your colours and styles.** Exporting used to strip every
+  `class` and `style` attribute, so files from Illustrator or Inkscape — which
+  keep their colours there — came out black. SVG and PNG exports now keep them.
+- **Hidden layers stay hidden in exports.** A layer switched off with the eye
+  icon is no longer exported as visible.
+- **Layer Outlines no longer alters the drawing.** Switching outline view on
+  and off used to wipe inline stroke and opacity styles and leave editor
+  markers in exported and saved files. It is now a pure display mode, and it
+  also applies to shapes you add while it is on.
+- **Your last edits are saved before another file opens.** Importing a file or
+  opening a saved image right after an edit could drop that edit, or never save
+  the drawing at all. The current drawing is now written to Saved Images first.
+- **Save problems are no longer silent.** "Saved" now appears only once the
+  drawing is really stored. If the browser can't store it (for example because
+  storage is full), the indicator shows **Not saved** and a message tells you
+  to export your work.
+- **No more ghost selections.** Undo, redo and reopening a saved image could
+  leave a shape marked as selected when it wasn't. The selection mark is no
+  longer stored in undo history, saved images, exports or Raw Code.
+- **A file that isn't an SVG no longer clears the canvas.** If an import can't
+  be read, the current drawing stays as it was.
+
 ## v2.2.0
 
 ### Improvements

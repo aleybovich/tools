@@ -187,6 +187,91 @@
     function generateId() { return 'layer-' + Math.random().toString(36).substr(2, 9); }
 
     // =============================================================
+    //  UNTRUSTED SVG  (imports, saved images, Raw Code edits)
+    // =============================================================
+    // An SVG file is markup from somewhere else: it can carry <script>, on* handlers,
+    // HTML inside <foreignObject> and javascript: links. Everything that enters the page
+    // is parsed in an INERT document (DOMParser never runs script or loads resources),
+    // cleaned by sanitizeSvgTree, and only then imported into the live DOM.
+    const XHTMLNS = 'http://www.w3.org/1999/xhtml';
+    const URL_ATTRS = new Set(['href', 'xlink:href', 'src', 'action', 'formaction', 'data']);
+    function isScriptUrl(v) {
+        // Browsers ignore whitespace/control characters inside the scheme.
+        return /^(javascript|vbscript):/i.test(String(v).replace(/[\u0000-\u0020\u007f-\u009f]+/g, ''));
+    }
+    function sanitizeSvgTree(root) {
+        const doomed = [];
+        const all = [root, ...root.querySelectorAll('*')];
+        for (const el of all) {
+            const name = (el.localName || '').toLowerCase();
+            if (el !== root && (name === 'script' || name === 'foreignobject' || el.namespaceURI === XHTMLNS)) { doomed.push(el); continue; }
+            for (const attr of [...el.attributes]) {
+                const an = attr.name.toLowerCase();
+                if (an.startsWith('on')) el.removeAttributeNode(attr);
+                else if (URL_ATTRS.has(an) && isScriptUrl(attr.value)) el.removeAttributeNode(attr);
+            }
+            // SMIL can write an attribute later: <set attributeName="href" to="javascript:…">.
+            if (name === 'set' || name === 'animate' || name === 'animatetransform' || name === 'animatemotion') {
+                const target = (el.getAttribute('attributeName') || '').toLowerCase();
+                if (target.startsWith('on') || URL_ATTRS.has(target)) doomed.push(el);
+            }
+            // Editor leftovers from older versions' saves: a stale selection mark, and the
+            // outline toggle's bookkeeping (plus the inline styles it left while switched on).
+            if (el.classList && el.classList.contains('canvas-selected')) unmarkSelected(el);
+            if (el.hasAttribute('data-_of')) {
+                el.removeAttribute('data-_of');
+                const st = el.style;
+                if (st && st.strokeWidth === '1px' && st.fillOpacity === '0.25' && /^(#10b981|rgb\(16, ?185, ?129\))$/i.test(st.stroke)) {
+                    st.removeProperty('stroke'); st.removeProperty('stroke-width'); st.removeProperty('fill-opacity');
+                    if (!el.getAttribute('style')) el.removeAttribute('style');
+                }
+            }
+        }
+        doomed.forEach(el => el.remove());
+        return root;
+    }
+    // Parse an SVG document string into a sanitised <svg> element owned by an inert
+    // document, or null. Well-formed files go through the XML parser (exact, namespace-aware);
+    // anything it rejects gets the lenient HTML parser, as browsers do for inline SVG.
+    function parseSvgDocument(str) {
+        const text = String(str || '').replace(/^\uFEFF/, '').trim();
+        if (!text) return null;
+        let root = null;
+        try {
+            const doc = new DOMParser().parseFromString(text, 'image/svg+xml');
+            const r = doc.documentElement;
+            if (r && r.namespaceURI === SVGNS && r.localName === 'svg' && !doc.getElementsByTagName('parsererror').length) root = r;
+        } catch (_) {}
+        if (!root) {
+            try {
+                const doc = new DOMParser().parseFromString(text.replace(/<\?xml[\s\S]*?\?>/i, '').replace(/<!DOCTYPE[^>\[]*(\[[^\]]*\])?[^>]*>/i, ''), 'text/html');
+                root = doc.querySelector('svg');
+            } catch (_) {}
+        }
+        return root ? sanitizeSvgTree(root) : null;
+    }
+
+    // The selection mark is a class on the live element. It is editor state, not part of
+    // the drawing, so it is never allowed into snapshots, saves, exports or Raw Code.
+    function markSelected(el) { el.classList.add('canvas-selected'); }
+    function unmarkSelected(el) {
+        el.classList.remove('canvas-selected');
+        if (!el.classList.length) el.removeAttribute('class');
+    }
+    // Run fn() with every selection mark temporarily lifted from the live SVG.
+    function withoutSelectionMarks(fn) {
+        const svg = getSvg();
+        const marked = svg ? [...svg.getElementsByClassName('canvas-selected')] : [];
+        marked.forEach(unmarkSelected);
+        try { return fn(); } finally { marked.forEach(markSelected); }
+    }
+    // An element's markup as the user should see it (no editor state).
+    function cleanOuterHTML(el) {
+        if (!el.classList.contains('canvas-selected')) return el.outerHTML;
+        const c = el.cloneNode(true); unmarkSelected(c); return c.outerHTML;
+    }
+
+    // =============================================================
     //  PATH PARSING / SERIALIZATION  (everything kept ABSOLUTE)
     // =============================================================
     const PARAM_COUNTS = { M:2, L:2, H:1, V:1, C:6, S:4, Q:4, T:2, A:7, Z:0 };
@@ -745,7 +830,8 @@
         snap() {
             const s = getSvg();
             if (!s) return '';
-            return JSON.stringify({ i: s.innerHTML, vb: s.getAttribute('viewBox') || '', w: s.getAttribute('width') || '', h: s.getAttribute('height') || '' });
+            const inner = withoutSelectionMarks(() => s.innerHTML);   // selection is not document state
+            return JSON.stringify({ i: inner, vb: s.getAttribute('viewBox') || '', w: s.getAttribute('width') || '', h: s.getAttribute('height') || '' });
         },
         record() {                                   // call BEFORE a discrete mutation
             const s = this.snap();
@@ -848,41 +934,87 @@
         scheduleSave() {
             if (!this.sessionId) return;
             if (this._timer) clearTimeout(this._timer);
-            this._timer = setTimeout(() => this._doSave(), 800);
+            this._timer = setTimeout(() => { this._timer = null; this._doSave(); }, 800);
+        },
+        cancelPending() { if (this._timer) { clearTimeout(this._timer); this._timer = null; } },
+        // Write any debounced save NOW (awaitable). Called before the session changes, so the
+        // last edits of the drawing being left are never dropped or written to the wrong session.
+        async flush() {
+            if (!this._timer) return;
+            this.cancelPending();
+            await this._doSave();
         },
 
+        // Resolves once the record is durably written (transaction complete). A failed
+        // write (quota, blocked storage) is reported to the user instead of being swallowed.
         async _doSave() {
             const svg = getSvg();
-            if (!svg) return;
+            if (!svg || !this.sessionId) return false;
             // Don't persist an empty artboard (no shapes) — nothing worth restoring.
-            if (!svg.querySelector('path, polygon, polyline, rect, circle, ellipse, line')) return;
+            if (!svg.querySelector('path, polygon, polyline, rect, circle, ellipse, line')) return false;
             try {
                 const db = await this.ensureDb();
-                const svgString = new XMLSerializer().serializeToString(svg);
+                const svgString = withoutSelectionMarks(() => new XMLSerializer().serializeToString(svg));
                 const record = {
                     id: this.sessionId,
                     svg: svgString,
                     timestamp: Date.now()
                 };
-                const tx = db.transaction(this.STORE, 'readwrite');
-                tx.objectStore(this.STORE).put(record);
-                this._showIndicator();
-            } catch (_) {}
+                await new Promise((resolve, reject) => {
+                    const tx = db.transaction(this.STORE, 'readwrite');
+                    tx.oncomplete = () => resolve();
+                    tx.onerror = () => reject(tx.error);
+                    tx.onabort = () => reject(tx.error || new Error('Save aborted'));
+                    tx.objectStore(this.STORE).put(record);
+                });
+                this._failed = false;
+                this._showIndicator(true);
+                return true;
+            } catch (err) {
+                this._showIndicator(false);
+                if (!this._failed) {          // tell the user once per failure streak, not on every edit
+                    this._failed = true;
+                    const full = err && err.name === 'QuotaExceededError';
+                    triggerAlert('Could not save your drawing',
+                        (full ? 'The browser\'s storage for this site is full. ' : 'The browser refused to store the drawing. ') +
+                        'Your edits are NOT being kept in Saved Images. Export the drawing to keep it' +
+                        (full ? ', or delete some saved images to free space.' : '.'));
+                }
+                return false;
+            }
         },
+        _failed: false,
 
         _indicatorTimer: null,
-        _showIndicator() {
+        _showIndicator(ok) {
             const el = document.getElementById('autosave-indicator');
             if (!el) return;
+            const icon = document.getElementById('autosave-icon'), label = document.getElementById('autosave-label');
+            if (icon) icon.className = ok ? 'fa-solid fa-circle-check text-emerald-500' : 'fa-solid fa-triangle-exclamation text-red-500';
+            if (label) label.textContent = ok ? 'Saved' : 'Not saved';
+            el.classList.toggle('text-red-400', !ok);
+            el.classList.toggle('text-zinc-500', ok);
             el.classList.remove('hidden');
             el.classList.remove('opacity-0');
             el.classList.add('opacity-100');
             clearTimeout(this._indicatorTimer);
+            if (!ok) return;                   // a failure stays on screen until a save succeeds
             this._indicatorTimer = setTimeout(() => {
                 el.classList.remove('opacity-100');
                 el.classList.add('opacity-0');
-                setTimeout(() => el.classList.add('hidden'), 500);
+                setTimeout(() => { if (!this._failed) el.classList.add('hidden'); }, 500);
             }, 2000);
+        },
+
+        async get(id) {
+            try {
+                const db = await this.ensureDb();
+                return await new Promise((resolve, reject) => {
+                    const req = db.transaction(this.STORE, 'readonly').objectStore(this.STORE).get(id);
+                    req.onsuccess = () => resolve(req.result || null);
+                    req.onerror = () => reject(req.error);
+                });
+            } catch (_) { return null; }
         },
 
         async getAll() {
@@ -948,19 +1080,32 @@
         });
     }
 
+    // Switch to another document (file import, drop, saved image). The drawing being left
+    // is always in Saved Images, so there is nothing to ask — but its debounced autosave
+    // must be written first, while the session still points at it.
+    async function openDocument(rawSvgString, resumeSessionId) {
+        await AutoSave.flush();
+        if (resumeSessionId) {                // read the entry fresh: the flush may have just rewritten it
+            const entry = await AutoSave.get(resumeSessionId);
+            if (entry) rawSvgString = entry.svg;
+        }
+        injectSvgData(rawSvgString, resumeSessionId);
+    }
+
     function injectSvgData(rawSvgString, resumeSessionId) {
-        svgSandbox.innerHTML = '';
+        // Parse + sanitise first: a file that isn't SVG must not wipe the current drawing.
+        const parsed = parseSvgDocument(rawSvgString);
+        if (!parsed) { triggerAlert('Parsing Error', 'The selected file does not appear to contain valid SVG code.'); return; }
+
+        AutoSave.cancelPending();             // a save still queued belongs to the previous session
         selectedPath = null; selectedHandle = null; canvasSelected = false; selection = [];
         hideCanvasPanel(); hideMultiPanel();
         selectionPlaceholder.classList.remove('hidden');
         propertiesCard.classList.add('hidden');
         clearHandlesOverlay();
 
-        const cleanStr = rawSvgString.replace(/<\?xml.*?\?>/i, '').trim();
-        svgSandbox.innerHTML = cleanStr;
-
+        svgSandbox.replaceChildren(document.adoptNode(parsed));
         const mainSvg = getSvg();
-        if (!mainSvg) { triggerAlert('Parsing Error', 'The selected file does not appear to contain valid SVG code.'); return; }
 
         let viewBox = mainSvg.getAttribute('viewBox');
         if (!viewBox) {
@@ -1112,11 +1257,12 @@
         });
     }
     async function newImageKeepCurrent() {
+        AutoSave.cancelPending();
         await AutoSave._doSave();     // flush the latest of the current session so it's preserved
         newBlankImage();             // starts a fresh session, leaving the old one saved
     }
     async function newImageDiscardCurrent() {
-        if (AutoSave._timer) { clearTimeout(AutoSave._timer); AutoSave._timer = null; }  // cancel any pending save
+        AutoSave.cancelPending();     // cancel any pending save
         await AutoSave.deleteCurrentSession();
         newBlankImage();
     }
@@ -1233,17 +1379,22 @@
         item.dataset.id = id;
         item.style.cssText = `position:absolute;left:0;right:0;top:${top}px;`;
         const eyeCls = hidden ? 'fa-regular fa-eye-slash text-[11px] text-zinc-600' : 'fa-regular fa-eye text-[11px]';
-        item.innerHTML = `
-                <div class="flex items-center gap-2.5 min-w-0" data-role="select">
-                    <div class="w-3.5 h-3.5 rounded border border-zinc-700/60 shadow shrink-0" style="background-color:${fill==='none'?'transparent':fill};border-color:${stroke==='none'?'#3f3f46':stroke}"></div>
-                    <span class="truncate font-mono text-[11px]">${id}</span>
-                </div>
-                <div class="layer-actions opacity-40 hover:opacity-100 flex items-center gap-1.5 transition">
-                    <span class="text-[9px] text-zinc-600 uppercase font-mono mr-1">${tag}</span>
-                    <button data-role="toggle" class="text-zinc-400 hover:text-zinc-100 p-0.5">
-                        <i class="${eyeCls}"></i>
-                    </button>
-                </div>`;
+        // Built with DOM APIs: id / fill / stroke come from the (untrusted) file and must
+        // only ever be treated as text or as a CSS colour value, never as markup.
+        const mk = (tag, cls) => { const n = document.createElement(tag); n.className = cls; return n; };
+        const left = mk('div', 'flex items-center gap-2.5 min-w-0'); left.dataset.role = 'select';
+        const swatch = mk('div', 'w-3.5 h-3.5 rounded border border-zinc-700/60 shadow shrink-0');
+        swatch.style.backgroundColor = fill === 'none' ? 'transparent' : fill;
+        swatch.style.borderColor = '#3f3f46';
+        if (stroke !== 'none') swatch.style.borderColor = stroke;   // an invalid colour leaves the default
+        const label = mk('span', 'truncate font-mono text-[11px]'); label.textContent = id;
+        left.append(swatch, label);
+        const right = mk('div', 'layer-actions opacity-40 hover:opacity-100 flex items-center gap-1.5 transition');
+        const tagEl = mk('span', 'text-[9px] text-zinc-600 uppercase font-mono mr-1'); tagEl.textContent = tag;
+        const btn = mk('button', 'text-zinc-400 hover:text-zinc-100 p-0.5'); btn.dataset.role = 'toggle';
+        btn.appendChild(mk('i', eyeCls));
+        right.append(tagEl, btn);
+        item.append(left, right);
         return item;
     }
 
@@ -1315,11 +1466,11 @@
         // replaced by an undo/restore) and re-apply the canvas-selected class.
         if (selectedPath) {
             const again = document.getElementById(selectedPath.id);
-            if (again) { selectedPath = again; selectedPath.classList.add('canvas-selected'); }
+            if (again) { selectedPath = again; markSelected(selectedPath); }
         }
         if (selection.length > 1) {
             selection = selection.map(s => document.getElementById(s.id)).filter(Boolean);
-            selection.forEach(el => el.classList.add('canvas-selected'));
+            selection.forEach(el => markSelected(el));
         }
 
         renderLayerWindow();
@@ -1350,7 +1501,7 @@
     function syncLiveCode() {
         if (document.activeElement === liveCodeInspector) return;   // don't clobber an in-progress edit
         if (!selectedPath) { liveCodeInspector.value = ''; return; }
-        liveCodeInspector.value = selectedPath.outerHTML.replace(/\sclass="[^"]*"/g, '');
+        liveCodeInspector.value = cleanOuterHTML(selectedPath);
     }
 
     // Apply hand-edited XML from the Raw Code tab back onto the selected element.
@@ -1362,7 +1513,10 @@
         let parsed = null;
         try {
             const doc = new DOMParser().parseFromString(`<svg xmlns="${SVGNS}">${raw}</svg>`, 'image/svg+xml');
-            if (!doc.querySelector('parsererror')) parsed = doc.querySelector('path, polygon, polyline, rect, circle, ellipse, line');
+            if (!doc.querySelector('parsererror')) {
+                sanitizeSvgTree(doc.documentElement);   // same rules as a file import (no handlers, no script URLs)
+                parsed = doc.querySelector('path, polygon, polyline, rect, circle, ellipse, line');
+            }
         } catch (_) { parsed = null; }
         if (!parsed) { triggerAlert('Invalid Code', 'Could not parse the edited element. It must be a single valid SVG shape (path, rect, circle, ellipse, polygon, or polyline).'); return; }
 
@@ -1389,7 +1543,7 @@
         syncCanvasDataUI();
         selectElementById(finalId);
         const cur = document.getElementById(finalId);
-        if (cur) liveCodeInspector.value = cur.outerHTML.replace(/\sclass="[^"]*"/g, '');
+        if (cur) liveCodeInspector.value = cleanOuterHTML(cur);
         showToast('Applied code changes');
     }
 
@@ -1406,17 +1560,17 @@
         hideMultiPanel();
 
         // drop any elements no longer in the single selection
-        selection.forEach(s => { if (s !== el) { s.classList.remove('canvas-selected'); } });
+        selection.forEach(s => { if (s !== el) { unmarkSelected(s); } });
         selection = [el];
 
         if (selectedPath && selectedPath !== el) {
-            selectedPath.classList.remove('canvas-selected');
+            unmarkSelected(selectedPath);
         }
 
         selectedPath = el;
         selectedHandle = null;
         clearSegmentSelection();
-        el.classList.add('canvas-selected');
+        markSelected(el);
         scrollLayerIntoView(id);   // re-renders the window → reflects the new active row
 
         selectionPlaceholder.classList.add('hidden');
@@ -1444,8 +1598,8 @@
     }
 
     function clearSelection() {
-        selection.forEach(el => { el.classList.remove('canvas-selected'); highlightLayer(el.id, false); });
-        if (selectedPath) { selectedPath.classList.remove('canvas-selected'); highlightLayer(selectedPath.id, false); }
+        selection.forEach(el => { unmarkSelected(el); highlightLayer(el.id, false); });
+        if (selectedPath) { unmarkSelected(selectedPath); highlightLayer(selectedPath.id, false); }
         selection = []; selectedPath = null; selectedHandle = null;
         clearSegmentSelection();
         clearHandlesOverlay();
@@ -1606,7 +1760,7 @@
         if (!els.length) return;
         if (els.length === 1) { selectElementById(els[0].id); return; }
         selection = els.slice();
-        selection.forEach(el => { el.classList.add('canvas-selected'); highlightLayer(el.id, true); });
+        selection.forEach(el => { markSelected(el); highlightLayer(el.id, true); });
         selectedPath = null; selectedHandle = null;
         selectionPlaceholder.classList.add('hidden');
         propertiesCard.classList.add('hidden');
@@ -3444,11 +3598,10 @@
             const v = document.getElementById('viewport-area');
             e.target.checked ? v.classList.add('grid-bg') : v.classList.remove('grid-bg');
         });
+        // Outline view is purely a display mode: a class on the sandbox restyles the shapes
+        // through CSS (see vs.css), so the drawing's own attributes and styles are never touched.
         document.getElementById('outline-toggle').addEventListener('change', (e) => {
-            svgSandbox.querySelectorAll('path, polygon, polyline, rect, circle, ellipse, line').forEach(t => {
-                if (e.target.checked) { t.style.outline = ''; t.dataset._of = t.getAttribute('fill') || ''; t.style.stroke = '#10b981'; t.style.strokeWidth = '1px'; t.style.fillOpacity = '0.25'; }
-                else { t.style.stroke = ''; t.style.strokeWidth = ''; t.style.fillOpacity = ''; }
-            });
+            svgSandbox.classList.toggle('outline-mode', e.target.checked);
         });
 
         // Tools
@@ -3528,7 +3681,7 @@
         if (!selectedPath) return;
         HistoryManager.record();
         const clone = selectedPath.cloneNode(true);
-        clone.classList.remove('canvas-selected');
+        unmarkSelected(clone);
         clone.id = (selectedPath.id.split('-')[0] || 'layer') + '-' + generateId().split('-')[1];
         // offset via transform so geometry stays intact
         const s = getTransformState(selectedPath);
@@ -3616,15 +3769,12 @@
     function buildExportSvg() {
         const mainSvg = getSvg();
         if (!mainSvg) return null;
-        const hadSel = selectedPath;
-        if (hadSel) hadSel.classList.remove('canvas-selected');
-        clearHandlesOverlay();
-
+        // Work on a copy; the live drawing (and its selection) is left alone. The copy keeps
+        // every class and style attribute — files from Illustrator/Inkscape carry their colours
+        // there, and a layer hidden with the eye icon (display:none) stays hidden in the export.
+        // Only the editor's own selection mark is removed.
         const clone = mainSvg.cloneNode(true);
-        clone.querySelectorAll('path, polygon, polyline, rect, circle, ellipse, line').forEach(el => {
-            el.removeAttribute('class');
-            el.removeAttribute('style');
-        });
+        [clone, ...clone.getElementsByClassName('canvas-selected')].forEach(unmarkSelected);
 
         // Resolve natural dimensions: explicit width/height, else viewBox extent, else 500.
         const vb = (mainSvg.getAttribute('viewBox') || '').split(/[ ,]+/).map(Number);
@@ -3635,9 +3785,6 @@
         clone.setAttribute('height', height);
 
         const svgString = new XMLSerializer().serializeToString(clone);
-
-        // Restore the selection highlight/handles we temporarily removed for a clean clone.
-        if (hadSel) { hadSel.classList.add('canvas-selected'); buildHandles(hadSel); drawHandles(); }
 
         return { svgString, width, height };
     }
@@ -3888,14 +4035,27 @@
     // =============================================================
     //  SAVED IMAGES PANEL
     // =============================================================
+    // Thumbnails are <img src="blob:…"> — the saved markup is rendered as an image and never
+    // parsed into the page, so it cannot run script, collide with the canvas's element ids,
+    // or bloat the DOM. The object URLs are released when the panel closes.
+    let savedThumbUrls = [];
+    function releaseSavedThumbs() {
+        savedThumbUrls.forEach(u => URL.revokeObjectURL(u));
+        savedThumbUrls = [];
+        document.getElementById('saved-grid').replaceChildren();
+    }
+
     async function openSavedPanel() {
         const panel = document.getElementById('saved-panel');
         const grid = document.getElementById('saved-grid');
         const empty = document.getElementById('saved-empty');
-        grid.innerHTML = '';
+        releaseSavedThumbs();
         panel.classList.remove('hidden');
 
+        await AutoSave.flush();               // the current drawing's card shows its latest state
         const saves = await AutoSave.getAll();
+        if (panel.classList.contains('hidden')) return;   // closed while loading
+        releaseSavedThumbs();                 // a second open may have raced this one
         if (!saves.length) {
             empty.classList.remove('hidden');
             grid.classList.add('hidden');
@@ -3909,22 +4069,14 @@
             card.className = 'saved-card group relative bg-zinc-800/60 border border-zinc-700/50 rounded-xl overflow-hidden cursor-pointer hover:border-emerald-500/60 transition-all';
             const preview = document.createElement('div');
             preview.className = 'w-full h-32 flex items-center justify-center p-2 bg-zinc-900/40';
-            preview.innerHTML = entry.svg;
-            const svgEl = preview.querySelector('svg');
-            if (svgEl) {
-                svgEl.style.maxWidth = '100%';
-                svgEl.style.maxHeight = '100%';
-                svgEl.style.width = 'auto';
-                svgEl.style.height = 'auto';
-                svgEl.removeAttribute('width');
-                svgEl.removeAttribute('height');
-                // Thumbnails carry the SAME element ids as the real canvas shapes. Left in the
-                // document they collide with the loaded copy, so document.getElementById() (used by
-                // selectElementById) resolves the hidden thumbnail — whose getScreenCTM is identity —
-                // and node drags fly off into raw screen-pixel space. Strip ids from previews.
-                svgEl.removeAttribute('id');
-                svgEl.querySelectorAll('[id]').forEach(n => n.removeAttribute('id'));
-            }
+            const img = document.createElement('img');
+            img.className = 'max-w-full max-h-full object-contain';
+            img.alt = 'Saved image preview';
+            img.draggable = false;
+            const url = URL.createObjectURL(new Blob([entry.svg], { type: 'image/svg+xml' }));
+            savedThumbUrls.push(url);
+            img.src = url;
+            preview.appendChild(img);
 
             const info = document.createElement('div');
             info.className = 'px-2.5 py-2 border-t border-zinc-700/40';
@@ -3947,9 +4099,9 @@
             card.appendChild(preview);
             card.appendChild(info);
             card.appendChild(deleteBtn);
-            card.addEventListener('click', () => {
+            card.addEventListener('click', async () => {
                 closeSavedPanel();
-                injectSvgData(entry.svg, entry.id);
+                await openDocument(entry.svg, entry.id);
                 showToast('Resumed saved image');
             });
             grid.appendChild(card);
@@ -3958,6 +4110,7 @@
 
     function closeSavedPanel() {
         document.getElementById('saved-panel').classList.add('hidden');
+        releaseSavedThumbs();
     }
 
     async function checkSavedOnSplash() {
@@ -3969,4 +4122,4 @@
         } catch (_) {}
     }
 
-    function loadSvgFile(file) { const r = new FileReader(); r.onload = (e) => injectSvgData(e.target.result); r.readAsText(file); }
+    function loadSvgFile(file) { const r = new FileReader(); r.onload = (e) => openDocument(e.target.result); r.readAsText(file); }
