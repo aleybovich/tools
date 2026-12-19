@@ -51,6 +51,13 @@ make test-report  # open the last HTML report
 - **shift-click adds a second shape to the selection** — shift-clicking a second shape yields a 2-item multi-selection with the multi panel.
 - **marquee selects shapes it encloses** — dragging a marquee over two shapes selects both.
 - **clicking empty artboard selects the canvas** — a click on empty canvas selects the artboard (canvas properties panel).
+- **a plain click on a shape next to another does not move it** — clicking a rect 4 units from its neighbour adds no transform and no undo step.
+- **a plain click on an open path does not merge it into a nearby path** — two paths whose ends nearly touch stay two paths.
+- **a plain click on a node does not weld it to a nearby node** — clicking (not dragging) an end node leaves both paths intact.
+- **dragging a shape moves it as one undoable step; a tiny wobble does not** — a 2px press-wobble-release is a click; a real drag translates and undoes in one step.
+- **marquee selection on an 11,000-shape drawing completes promptly** — a strip marquee on `testdata/street_market.svg` resolves in under 5 s (it took ~25 s before).
+- **a shape whose id matches one of the editor's own elements is still selectable** — ids clashing with page ids are renamed with their references; selection and layer rows work.
+- **with duplicate ids in a file, clicking the second shape selects the second shape** — duplicates are made unique; canvas click and layer eye act on the right shape.
 
 ### transform.spec.js — resize / rotate / nudge
 - **resizing a rectangle by its corner handle changes its size** — dragging the corner handle updates width/height.
@@ -66,6 +73,9 @@ make test-report  # open the last HTML report
 - **deleting a node on a 2-point path removes the whole path** — removing a node when only two remain deletes the element.
 - **dragging a virtual control promotes a straight segment to a curve** — dragging an L's virtual control converts it to a `C`.
 - **arc radius handle resizes an arc while keeping it an arc** — dragging the arc handle changes the arc but keeps it an `A` command.
+- **deleting the start node of a closed path removes that corner** — on `M … L start Z` the start corner disappears and the other three remain, still closed.
+- **deleting the top node of the heart preset removes it and keeps the shape closed** — 4 anchors become 3 and the path still ends in `Z`.
+- **the arc handle stays centred on its point while it is dragged** — mid-drag the diamond's centre equals its rotation centre.
 
 ### segments.spec.js — segment (line) type conversion
 - **double-clicking a segment opens the segment panel** — selecting a segment shows the segment-type panel reflecting its current type.
@@ -89,6 +99,11 @@ make test-report  # open the last HTML report
 - **undo removes the last drawn shape; redo restores it** — undo/redo buttons revert and re-apply a draw.
 - **keyboard undo (Ctrl/Cmd+Z) reverts an edit** — the keyboard shortcut undoes the last action.
 - **undo does not leave a stale selection mark on a previously selected shape** — undoing an edit of A while B is selected leaves only B marked; Escape then clears every mark.
+- **dragging the "Fill all" colour picker makes one undo step** — 30 `input` events then `change` (replayed, since the native picker can't be driven) undo in a single step.
+- **undo pressed in the middle of a drag is ignored** — Ctrl/Cmd+Z during a shape drag changes nothing; history afterwards is intact.
+- **Ctrl/Cmd+Z while typing in a text field does not undo the drawing** — typing in Raw Code and undoing leaves the shapes alone.
+- **Escape closes the export dialog even when one of its fields has focus**
+- **Delete with a dialog open does not delete the shape behind it** — Delete/Backspace/undo are inert under the export dialog.
 
 ### file.spec.js — import / export / saved images
 - **importing an SVG loads its shapes onto the canvas** — importing the fixture places its rect/circle/path (by id) on the artboard.
@@ -102,6 +117,8 @@ make test-report  # open the last HTML report
 - **a failed autosave is reported instead of showing "Saved"** — with database writes failing (stubbed), the indicator reads "Not saved".
 - **a file that is not an SVG leaves the current drawing in place** — importing garbage shows the error dialog and the canvas keeps its shapes.
 - **editor leftovers in files saved by older versions are cleaned on load** — a stale `canvas-selected` class, `data-_of` and stuck outline styles are removed; the author's own classes survive.
+- **shapes inside `<defs>` or `<clipPath>` are not listed as layers** — only the drawn shape is a layer; definition shapes get no id and no row.
+- **physical units on the root width/height survive a round trip** — `width="100mm"` comes back out of the SVG export.
 
 ### security.spec.js — untrusted SVG content
 Each payload sets `data-xss` on `<html>` if it ever runs; every test asserts it never appears.
@@ -111,6 +128,11 @@ Each payload sets `data-xss` on `<html>` if it ever runs; every test asserts it 
 - **a saved image cannot run script when Saved Images is opened** — thumbnails are `<img>` elements; an edit + undo round trip (history snapshot) is covered too.
 - **event handlers typed into Raw Code are dropped when applied** — an `onmousedown` pasted into Raw Code is removed on Apply.
 
+### static.spec.js — static hosting / release bookkeeping
+- **the changelog opens and leads with the current version** — works from `file://`; the first heading equals `version.js`.
+- **changelog.js is generated from the current CHANGELIST.md** — the shipped copy equals the source (run `make sync`).
+- **every local asset in index.html carries the current version as its cache token** — `?v=<version>` on vs.css, version.js, help.js, changelog.js, vs.js.
+
 ---
 
-_Total: 55 tests across 10 spec files._
+_Total: 75 tests across 11 spec files._

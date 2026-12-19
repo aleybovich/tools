@@ -7,7 +7,7 @@ const HTML = 'file://' + path.join(ROOT, 'index.html');
 const SVG = fs.readFileSync(path.join(ROOT, 'testdata/street_market.svg'), 'utf8');
 
 (async () => {
-  const browser = await chromium.launch({ channel: 'chrome' });
+  const browser = await chromium.launch();
   const page = await browser.newPage({ viewport: { width: 1600, height: 1000 } });
   page.on('pageerror', e => console.log('[pageerror]', e.message));
   await page.goto(HTML);

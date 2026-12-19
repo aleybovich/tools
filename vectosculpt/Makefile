@@ -5,16 +5,21 @@
 
 TESTS_DIR := tests
 
-.PHONY: help test-setup test test-headed test-ui test-report test-clean
+.PHONY: help sync test-setup test test-headed test-ui test-report test-clean
 
 help:
 	@echo "Targets:"
+	@echo "  make sync         After a version bump: regenerate changelog.js + cache tokens"
 	@echo "  make test-setup   Install test deps + Chromium (run once)"
 	@echo "  make test         Run the Playwright e2e suite (headless)"
 	@echo "  make test-headed  Run the suite with a visible browser"
 	@echo "  make test-ui      Open the Playwright UI runner"
 	@echo "  make test-report  Open the last HTML test report"
 	@echo "  make test-clean   Remove test artifacts (results/reports)"
+
+## Release bookkeeping: CHANGELIST.md -> changelog.js, version.js -> ?v= tokens in index.html.
+sync:
+	node sync-version.js
 
 ## Install Node deps and the Chromium browser used by the tests.
 test-setup:
