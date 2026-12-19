@@ -60,6 +60,13 @@
            so `non-scaling-stroke` — which only cancels SVG-internal transforms — can't keep it
            thin. Instead every stroke/size is expressed via --vk (= 1/zoom, set in JS) so it
            stays a constant few px on screen at any zoom, just like the node dots. */
+        /* Outline view (the "outline" toggle): a display mode only. The shapes are restyled
+           from here so nothing is written into the drawing's own attributes or styles. */
+        #svg-sandbox.outline-mode svg :is(path, polygon, polyline, rect, circle, ellipse, line) {
+            stroke: #10b981 !important;
+            stroke-width: 1px !important;
+            fill-opacity: 0.25 !important;
+        }
         /* Dashed marching-ants outline that hugs the selected shape, drawn on top */
         .selection-outline {
             fill: none;
