@@ -67,27 +67,24 @@
             stroke-width: 1px !important;
             fill-opacity: 0.25 !important;
         }
-        /* Dashed marching-ants outline that hugs the selected shape, drawn on top */
+        /* Dashed outline that hugs the selected shape, drawn on top. It stands still on purpose:
+           an endless dash animation made the browser repaint the whole drawing every frame for
+           as long as anything was selected. */
         .selection-outline {
             fill: none;
             stroke: #10b981;
             stroke-width: calc(var(--vk, 1) * 2px);
             stroke-dasharray: calc(var(--vk, 1) * 6px) calc(var(--vk, 1) * 4px);
             pointer-events: none;
-            animation: stroke-dash 20s linear infinite;
         }
-        @keyframes stroke-dash {
-            to {
-                stroke-dashoffset: -1000;
-            }
-        }
-        /* Radius + stroke-width are set inline (JS) and scaled by 1/zoom so the
-           handle stays a constant few px on screen at any zoom. */
+        /* Radius + stroke-width follow --vk (= 1/zoom, set in JS) so a handle stays a constant
+           few px on screen at any zoom, and zooming restyles handles instead of rebuilding them. */
         .node-handle {
             fill: #ef4444;
             stroke: #ffffff;
-            stroke-width: 2px;
-            cursor: pointer;   /* pointer finger on hover; crosshair once dragging (body.node-dragging) */
+            stroke-width: calc(var(--vk, 1) * 2px);
+            r: calc(var(--vk, 1) * 4px);
+            cursor: pointer;   /* pointer finger on hover; crosshair once dragging (:active) */
             transition: fill 0.15s;
             pointer-events: auto !important; /* Enable mouse actions on handles inside overlay */
         }
@@ -97,13 +94,13 @@
         .node-handle.selected-node {
             fill: #06b6d4 !important; /* Visual indicator for selected node handle */
             stroke: #ffffff !important;
-            /* stroke-width is set inline (3 × 1/zoom) so it stays constant; do NOT pin it here. */
+            stroke-width: calc(var(--vk, 1) * 3px);
+            r: calc(var(--vk, 1) * 5px);
             filter: drop-shadow(0px 2px 4px rgba(0,0,0,0.5)); /* only one node → cheap */
         }
-        /* While a node is being dragged, show the crosshair over the canvas + handles */
-        body.node-dragging #handles-overlay,
-        body.node-dragging #handles-overlay *,
-        body.node-dragging .node-handle { cursor: crosshair !important; }
+        /* Crosshair on the node being dragged. (:active, not a class on <body>: flipping a body
+           class restyled every shape and handle in a big drawing on each press and release.) */
+        .node-handle:active { cursor: crosshair; }
         .layer-item:hover .layer-actions {
             opacity: 1;
         }
@@ -131,7 +128,8 @@
         .control-handle {
             fill: #38bdf8;
             stroke: #ffffff;
-            stroke-width: 1.5px;
+            stroke-width: calc(var(--vk, 1) * 1.5px);
+            r: calc(var(--vk, 1) * 3.5px);
             cursor: move;
             pointer-events: auto !important;
             transition: fill 0.15s;
@@ -141,7 +139,7 @@
         .arc-handle {
             fill: #f59e0b;
             stroke: #ffffff;
-            stroke-width: 1.5px;
+            stroke-width: calc(var(--vk, 1) * 1.5px);
             cursor: pointer;
             pointer-events: auto !important;
             transition: fill 0.15s;

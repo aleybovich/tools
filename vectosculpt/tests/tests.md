@@ -104,6 +104,7 @@ make test-report  # open the last HTML report
 - **Ctrl/Cmd+Z while typing in a text field does not undo the drawing** — typing in Raw Code and undoing leaves the shapes alone.
 - **Escape closes the export dialog even when one of its fields has focus**
 - **Delete with a dialog open does not delete the shape behind it** — Delete/Backspace/undo are inert under the export dialog.
+- **undo and redo across mixed edits bring back the exact drawing each time** — on a file with nested groups, text entities, a comment and a gradient: drag, delete, nudge; every undo/redo step exports byte-identical to the state it returns to, including after branching off with a new edit.
 
 ### file.spec.js — import / export / saved images
 - **importing an SVG loads its shapes onto the canvas** — importing the fixture places its rect/circle/path (by id) on the artboard.
@@ -139,6 +140,16 @@ Each payload sets `data-xss` on `<html>` if it ever runs; every test asserts it 
 - **changelog.js is generated from the current CHANGELIST.md** — the shipped copy equals the source (run `make sync`).
 - **every local asset in index.html carries the current version as its cache token** — `?v=<version>` on vs.css, version.js, help.js, changelog.js, vs.js.
 
+### large.spec.js — large drawings / responsiveness
+Timing limits are loose (several times what the code needs, a fraction of what it used to take).
+- **the selection outline stands still (no endless animation repainting the drawing)** — the outline has no running animation and is still dashed.
+- **holding an arrow key is one undo step; separate presses are separate steps**
+- **snapping follows a shape that has been moved** — after B is dragged away, A snaps corner-to-corner onto B's new position and is not pulled to where B used to be.
+- **node handles keep their size when zooming and stay on their nodes when panning** — handle size on screen is unchanged across zoom in/out and pan; the handle is still draggable.
+- **a path with thousands of nodes only gets handles for the part on screen** — a 1,000-node path zoomed in gets a subset of handles; scrolling brings in the handles for the new stretch, and they drag.
+- **dragging hundreds of selected shapes in a large drawing keeps up, and undoes in one step** — street_market.svg, 300+ shapes selected by marquee, eight drag steps inside the time limit, one Undo restores them.
+- **undo history of a large drawing does not keep a full copy per step** — 40 nudges on street_market.svg grow the JS heap by well under 40 MB (Chromium heap measurement), and all 41 steps undo.
+
 ---
 
-_Total: 79 tests across 12 spec files._
+_Total: 87 tests across 13 spec files._
