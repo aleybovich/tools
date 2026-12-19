@@ -1,5 +1,46 @@
 # Changelog
 
+## v2.2.2
+
+### Fixes
+
+- **Marquee selection no longer freezes on big drawings.** Dragging a selection
+  box over a drawing with thousands of shapes could lock the tab for tens of
+  seconds, or minutes for a large box. It now finishes in a fraction of a second.
+- **Clicking a shape just selects it.** A plain click on a shape that sat close
+  to another one could nudge it onto its neighbour, or even merge two open
+  paths into one, and added an undo step. A press now only becomes a drag once
+  the pointer has moved a few pixels; the same goes for nodes and their handles.
+- **Deleting the first node of a closed shape removes that node.** On shapes
+  whose outline returns to its starting point (the Heart preset, most imported
+  polygons) the corner stayed and a different edge vanished instead.
+- **Shapes with unlucky names select correctly.** A shape whose id matched part
+  of the editor, or two shapes sharing an id, could select the wrong thing.
+  Shapes are now tracked directly, duplicate ids are made unique on import, and
+  an id that clashes with the editor is renamed along with everything that
+  refers to it.
+- **Fill all is one undo step.** Dragging inside the colour picker used to add
+  an undo step for every shade passed along the way.
+- **Undo and the keyboard behave around text fields and dialogs.**
+  **Ctrl/Cmd + Z** while typing now undoes your typing rather than your
+  drawing; **Esc** closes a dialog even when one of its fields has focus;
+  **Delete** no longer removes the shape hidden behind an open dialog; and
+  undo is ignored in the middle of a drag instead of scrambling the history.
+- **Clip paths, patterns and other definitions stay out of the Layers list.**
+  Shapes inside `<defs>`, `<clipPath>`, `<mask>`, `<pattern>`, `<marker>` and
+  `<symbol>` are no longer listed, selectable or removed by Clear canvas.
+- **Document size keeps its units.** A file sized in `mm`, `in`, `%` and so on
+  used to be exported with plain pixel numbers. The original width and height
+  now come back out on SVG export, and scale along if you resize the canvas.
+- **Arc handle stays put while dragging** at any zoom level.
+- **The Changelog opens when the editor is run straight from a file** (without
+  a web server).
+
+### Improvements
+
+- **Updates arrive whole.** The editor's files are now versioned in their
+  addresses, so after an update your browser can't mix new and old pieces.
+
 ## v2.2.1
 
 ### Fixes

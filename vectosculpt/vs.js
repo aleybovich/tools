@@ -183,6 +183,60 @@
     function showModeNotice() { if (!modeHintsHidden()) document.getElementById('mode-notice-bar').classList.remove('hidden'); }
 
     function getSvg() { return svgSandbox.querySelector('svg'); }
+
+    // The element types the editor treats as layers…
+    const SHAPE_TAGS = 'path, polygon, polyline, rect, circle, ellipse, line';
+    const SHAPE_TAG_SET = new Set(['path', 'polygon', 'polyline', 'rect', 'circle', 'ellipse', 'line']);
+    // …unless they sit inside a definition (clip paths, patterns, symbols, markers…): those
+    // are never drawn on their own, so they are not layers and must not be selected,
+    // snapped to, listed or deleted.
+    const NON_LAYER_PARENTS = 'defs, clipPath, mask, pattern, marker, symbol';
+    function isLayerShape(el) { return !!el && SHAPE_TAG_SET.has(el.tagName) && !el.closest(NON_LAYER_PARENTS); }
+    function layerShapes(root) { return root ? [...root.querySelectorAll(SHAPE_TAGS)].filter(el => !el.closest(NON_LAYER_PARENTS)) : []; }
+    // The layer shape under an event target (or null).
+    function shapeFromTarget(t) {
+        const el = t && t.closest ? t.closest(SHAPE_TAGS) : null;
+        return el && svgSandbox.contains(el) && isLayerShape(el) ? el : null;
+    }
+
+    // Ids inside the drawing are looked up INSIDE the drawing only — never document-wide,
+    // where an imported id could resolve to one of the editor's own elements.
+    function findSvgElementById(id) {
+        const svg = getSvg();
+        if (!svg || !id) return null;
+        try { return svg.querySelector('#' + CSS.escape(id)); } catch (_) { return null; }
+    }
+    // Ids used by the editor's own UI (captured at startup, before any drawing is loaded).
+    // A drawing may not reuse them: page code relies on document.getElementById for these.
+    let PAGE_IDS = new Set();
+    function capturePageIds() { PAGE_IDS = new Set([...document.querySelectorAll('[id]')].map(e => e.id)); }
+    // Make every id in a freshly parsed drawing unique and distinct from the page's ids.
+    //  · a later duplicate gets a new id (references keep pointing at the first, as browsers resolve them)
+    //  · an id that collides with the page is renamed and every reference to it is rewritten
+    function uniquifyIds(root) {
+        const withId = [root, ...root.querySelectorAll('[id]')].filter(el => el.hasAttribute('id'));
+        const all = new Set(withId.map(el => el.id));
+        const seen = new Set();
+        const renamed = new Map();
+        const fresh = (base) => { let i = 2, c; do { c = `${base}-${i++}`; } while (all.has(c) || PAGE_IDS.has(c)); all.add(c); return c; };
+        for (const el of withId) {
+            const id = el.id;
+            if (!id) { el.removeAttribute('id'); continue; }
+            if (seen.has(id)) { el.id = fresh(id); seen.add(el.id); continue; }
+            if (PAGE_IDS.has(id)) { const nid = fresh(id); renamed.set(id, nid); el.id = nid; seen.add(id); seen.add(nid); continue; }
+            seen.add(id);
+        }
+        if (!renamed.size) return;
+        const esc = (t) => t.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+        const rules = [...renamed].map(([from, to]) => [new RegExp('#' + esc(from) + '(?![\\w-])', 'g'), '#' + to]);
+        const rewrite = (v) => { let out = v; for (const [re, to] of rules) out = out.replace(re, to); return out; };
+        for (const el of [root, ...root.querySelectorAll('*')]) {
+            for (const attr of el.attributes) {
+                if (attr.value.includes('#')) { const v = rewrite(attr.value); if (v !== attr.value) attr.value = v; }
+            }
+            if (el.localName === 'style' && el.textContent.includes('#')) { const t = rewrite(el.textContent); if (t !== el.textContent) el.textContent = t; }
+        }
+    }
     function showToast() {}
     function generateId() { return 'layer-' + Math.random().toString(36).substr(2, 9); }
 
@@ -526,7 +580,7 @@
         };
         const matOf = (el) => { const m = el.getScreenCTM(); return m ? svgInv.multiply(m) : null; };
         svg.querySelectorAll('path').forEach(p => {
-            if (p.style.display === 'none') return;
+            if (p.style.display === 'none' || !isLayerShape(p)) return;
             const M = matOf(p); if (!M) return;
             const cmds = toAbsolute(parsePath(p.getAttribute('d') || ''));
             const hasZ = cmds.some(c => c.type === 'Z');
@@ -540,25 +594,25 @@
             });
         });
         svg.querySelectorAll('rect').forEach(r => {
-            if (r.style.display === 'none') return;
+            if (r.style.display === 'none' || !isLayerShape(r)) return;
             const M = matOf(r); if (!M) return;
             const x = +r.getAttribute('x')||0, y = +r.getAttribute('y')||0, w = +r.getAttribute('width')||0, h = +r.getAttribute('height')||0;
             [[x,y],[x+w,y],[x,y+h],[x+w,y+h]].forEach(([lx,ly]) => push(M, lx, ly, r, null));
         });
         svg.querySelectorAll('circle').forEach(c => {
-            if (c.style.display === 'none') return;
+            if (c.style.display === 'none' || !isLayerShape(c)) return;
             const M = matOf(c); if (!M) return;
             const cx = +c.getAttribute('cx')||0, cy = +c.getAttribute('cy')||0, rr = +c.getAttribute('r')||0;
             [[cx+rr,cy],[cx-rr,cy],[cx,cy+rr],[cx,cy-rr]].forEach(([lx,ly]) => push(M, lx, ly, c, null));
         });
         svg.querySelectorAll('ellipse').forEach(el => {
-            if (el.style.display === 'none') return;
+            if (el.style.display === 'none' || !isLayerShape(el)) return;
             const M = matOf(el); if (!M) return;
             const cx = +el.getAttribute('cx')||0, cy = +el.getAttribute('cy')||0, rx = +el.getAttribute('rx')||0, ry = +el.getAttribute('ry')||0;
             [[cx+rx,cy],[cx-rx,cy],[cx,cy+ry],[cx,cy-ry]].forEach(([lx,ly]) => push(M, lx, ly, el, null));
         });
         svg.querySelectorAll('line').forEach(ln => {
-            if (ln.style.display === 'none') return;
+            if (ln.style.display === 'none' || !isLayerShape(ln)) return;
             const M = matOf(ln); if (!M) return;
             const x1 = +ln.getAttribute('x1')||0, y1 = +ln.getAttribute('y1')||0, x2 = +ln.getAttribute('x2')||0, y2 = +ln.getAttribute('y2')||0;
             push(M, x1, y1, ln, 'start');   // both endpoints are open ends (used for line→path merging)
@@ -804,7 +858,7 @@
             pathA.setAttribute('d', serializePath(merged));
         }
         syncCanvasDataUI(); refreshSnapTargets();
-        selectElementById(pathA.id);
+        selectElement(pathA);
         showToast(enclosed ? 'Shape connected & closed' : 'Paths merged');
         return true;
     }
@@ -831,9 +885,11 @@
             const s = getSvg();
             if (!s) return '';
             const inner = withoutSelectionMarks(() => s.innerHTML);   // selection is not document state
-            return JSON.stringify({ i: inner, vb: s.getAttribute('viewBox') || '', w: s.getAttribute('width') || '', h: s.getAttribute('height') || '' });
+            return JSON.stringify({ i: inner, vb: s.getAttribute('viewBox') || '', w: s.getAttribute('width') || '', h: s.getAttribute('height') || '',
+                ow: s.getAttribute('data-vs-width') || '', oh: s.getAttribute('data-vs-height') || '' });
         },
         record() {                                   // call BEFORE a discrete mutation
+            if (this.liveOpen) this.commitLive();     // a slider/picker edit still open comes first
             const s = this.snap();
             this.undo.push(s);
             if (this.undo.length > this.limit) this.undo.shift();
@@ -842,7 +898,8 @@
             this.updateButtons();
             AutoSave.scheduleSave();
         },
-        begin() { this.pending = this.snap(); },      // drag start
+        begin() { if (this.liveOpen) this.commitLive(); this.pending = this.snap(); },      // drag start
+        cancel() { this.pending = null; },            // the gesture turned out to be a plain click
         commit() {                                    // drag end
             if (this.pending != null && this.pending !== this.snap()) {
                 this.undo.push(this.pending);
@@ -855,6 +912,8 @@
             this.pending = null;
         },
         undoAction() {
+            if (dragMode) return;                     // never under an in-progress drag (its snapshot would go stale)
+            if (this.liveOpen) this.commitLive();
             if (!this.undo.length) return;
             this.redo.push(this.snap());
             this.restore(this.undo.pop());
@@ -863,6 +922,8 @@
             AutoSave.scheduleSave();
         },
         redoAction() {
+            if (dragMode) return;
+            if (this.liveOpen) this.commitLive();
             if (!this.redo.length) return;
             this.undo.push(this.snap());
             this.restore(this.redo.pop());
@@ -879,11 +940,14 @@
             if (data.vb) { svg.setAttribute('viewBox', data.vb); handlesOverlay.setAttribute('viewBox', data.vb); }
             if (data.w) svg.setAttribute('width', data.w);
             if (data.h) svg.setAttribute('height', data.h);
+            if (data.ow) svg.setAttribute('data-vs-width', data.ow); else svg.removeAttribute('data-vs-width');
+            if (data.oh) svg.setAttribute('data-vs-height', data.oh); else svg.removeAttribute('data-vs-height');
             selectedPath = null; selectedHandle = null; canvasSelected = false; selection = []; clearHandlesOverlay();
             clearSegmentSelection();
             hideMultiPanel();
             syncCanvasDataUI();
-            if (keepId) { const again = document.getElementById(keepId); if (again) selectElementById(keepId); }
+            const again = keepId ? findSvgElementById(keepId) : null;
+            if (again) selectElement(again);
             else if (wasCanvas) { selectCanvas(); }
             else { selectionPlaceholder.classList.remove('hidden'); propertiesCard.classList.add('hidden'); }
             this.updateButtons();
@@ -1066,6 +1130,10 @@
 
     window.onload = function () {
         initTheme(); initVersion(); paintDrawToolIcons(); registerGlobalEvents(); setupDragAndDrop();
+        // Build the lazily-created panels now so every id the editor owns exists before a
+        // drawing is loaded, then record them (see uniquifyIds).
+        ensureCanvasPanel(); ensureMultiPanel(); ensureSegmentPanel();
+        capturePageIds();
         AutoSave.open().then(() => checkSavedOnSplash()).catch(() => {});
         document.getElementById('btn-continue-saved').addEventListener('click', openSavedPanel);
         document.getElementById('btn-open-saved-top').addEventListener('click', openSavedPanel);
@@ -1104,6 +1172,11 @@
         propertiesCard.classList.add('hidden');
         clearHandlesOverlay();
 
+        uniquifyIds(parsed);
+        // The size the file declared (may carry units: "100mm", "50%"). The editor lays the
+        // artboard out in viewBox pixels, so the declared size is parked in data-vs-* and
+        // put back on export.
+        const declaredW = parsed.getAttribute('width'), declaredH = parsed.getAttribute('height');
         svgSandbox.replaceChildren(document.adoptNode(parsed));
         const mainSvg = getSvg();
 
@@ -1114,12 +1187,17 @@
             viewBox = `0 0 ${w} ${h}`;
             mainSvg.setAttribute('viewBox', viewBox);
         }
-        const dims = viewBox.split(/[ ,]+/).map(Number);
+        const dims = viewBox.trim().split(/[ ,]+/).map(Number);
+        const park = (name, declared, px) => {
+            if (mainSvg.hasAttribute('data-vs-' + name)) return;               // already parked (a resumed save)
+            if (declared != null && declared.trim() !== '' && declared.trim() !== String(px)) mainSvg.setAttribute('data-vs-' + name, declared.trim());
+        };
+        park('width', declaredW, dims[2]); park('height', declaredH, dims[3]);
         mainSvg.setAttribute('width', dims[2]);
         mainSvg.setAttribute('height', dims[3]);
         handlesOverlay.setAttribute('viewBox', viewBox);
 
-        mainSvg.querySelectorAll('path, polygon, polyline, rect, circle, ellipse, line').forEach(t => {
+        layerShapes(mainSvg).forEach(t => {
             if (!t.id) t.id = generateId();
             if (t.tagName === 'polygon' || t.tagName === 'polyline') convertPolygonToPath(t);
         });
@@ -1139,9 +1217,9 @@
 
     function convertPolygonToPath(polygonEl) {
         const pointsStr = polygonEl.getAttribute('points');
-        if (!pointsStr) return;
+        if (!pointsStr) return polygonEl;
         const pts = pointsStr.trim().split(/[\s,]+/).map(Number).filter(n => !isNaN(n));
-        if (pts.length < 4) return;
+        if (pts.length < 4) return polygonEl;
         let d = `M ${pts[0]} ${pts[1]}`;
         for (let i = 2; i + 1 < pts.length; i += 2) d += ` L ${pts[i]} ${pts[i+1]}`;
         if (polygonEl.tagName === 'polygon') d += ' Z';
@@ -1150,6 +1228,7 @@
         path.setAttribute('d', d);
         if (!path.getAttribute('fill')) path.setAttribute('fill', 'none');
         polygonEl.parentNode.replaceChild(path, polygonEl);
+        return path;
     }
 
     // A filled rect/circle/ellipse can be converted to an equivalent <path> (context menu).
@@ -1193,7 +1272,7 @@
         path.setAttribute('d', d);
         el.parentNode.replaceChild(path, el);
         syncCanvasDataUI();
-        selectElementById(path.id);
+        selectElement(path);
         showToast('Converted to path');
     }
 
@@ -1272,7 +1351,7 @@
         const svg = getSvg(); if (!svg) return;
         HistoryManager.record();
         clearSelection(); clearCanvasSelection();
-        svg.querySelectorAll('path, polygon, polyline, rect, circle, ellipse, line').forEach(el => el.remove());
+        layerShapes(svg).forEach(el => el.remove());
         selectionPlaceholder.classList.remove('hidden');
         propertiesCard.classList.add('hidden');
         clearHandlesOverlay();
@@ -1313,7 +1392,7 @@
         }
 
         syncCanvasDataUI();
-        selectElementById(el.id);
+        selectElement(el);
         showToast(`Spawned ${label} preset`);
     }
 
@@ -1336,16 +1415,14 @@
         // Row click → select; eye button → toggle visibility (event delegation, no inline handlers)
         layerItemsContainer.addEventListener('click', (e) => {
             const row = e.target.closest('.layer-item'); if (!row) return;
-            const id = row.dataset.id; if (!id) return;
+            // Rows carry their index into layerModel, which holds the element itself — a row
+            // never has to find its shape by id.
+            const el = layerModel[+row.dataset.idx]; if (!el || !el.isConnected) return;
             const toggleBtn = e.target.closest('[data-role="toggle"]');
-            if (toggleBtn) { toggleElementVisibility(id, toggleBtn); return; }
+            if (toggleBtn) { toggleElementVisibility(el, toggleBtn); return; }
             // Shift-click adds/removes the layer from a multi-selection, exactly like on the canvas.
-            if (e.shiftKey && currentMode === 'select') {
-                const el = document.getElementById(id);
-                if (el) toggleInSelection(el);
-                return;
-            }
-            selectElementById(id);
+            if (e.shiftKey && currentMode === 'select') { toggleInSelection(el); return; }
+            selectElement(el);
         });
         if (layerList) layerList.addEventListener('scroll', () => {
             if (layerScrollRaf) return;
@@ -1366,17 +1443,16 @@
         return layerRowHeight;
     }
 
-    function buildLayerRow(node, top, activeIds) {
+    function buildLayerRow(node, idx, top, activeEls) {
         const id = node.id;
         const fill = node.getAttribute('fill') || '#FFFFFF';
         const stroke = node.getAttribute('stroke') || 'none';
         const tag = node.tagName.toUpperCase();
-        const active = activeIds.has(id);
+        const active = activeEls.has(node);
         const hidden = node.style.display === 'none';
         const item = document.createElement('div');
         item.className = LAYER_ROW_CLASS + (active ? ' bg-zinc-800 text-emerald-400' : ' text-zinc-300');
-        item.id = `layer-item-${id}`;
-        item.dataset.id = id;
+        item.dataset.idx = idx;
         item.style.cssText = `position:absolute;left:0;right:0;top:${top}px;`;
         const eyeCls = hidden ? 'fa-regular fa-eye-slash text-[11px] text-zinc-600' : 'fa-regular fa-eye text-[11px]';
         // Built with DOM APIs: id / fill / stroke come from the (untrusted) file and must
@@ -1408,12 +1484,12 @@
         layerItemsContainer.style.height = (layerModel.length * rowH) + 'px';
         const first = Math.max(0, Math.floor(scrollTop / rowH) - LAYER_OVERSCAN);
         const last = Math.min(layerModel.length - 1, Math.ceil((scrollTop + viewH) / rowH) + LAYER_OVERSCAN);
-        const activeIds = new Set(selection.map(s => s.id));
-        if (selectedPath) activeIds.add(selectedPath.id);
+        const activeEls = new Set(selection);
+        if (selectedPath) activeEls.add(selectedPath);
         const rows = [];
         for (let i = first; i <= last; i++) {
             const node = layerModel[i]; if (!node) continue;
-            rows.push(buildLayerRow(node, i * rowH, activeIds));
+            rows.push(buildLayerRow(node, i, i * rowH, activeEls));
         }
         layerItemsContainer.replaceChildren(...rows);
     }
@@ -1425,9 +1501,9 @@
     }
 
     // Scroll the layer list so the given element's row is visible (only if out of view).
-    function scrollLayerIntoView(id) {
+    function scrollLayerIntoView(el) {
         const layerList = document.getElementById('layer-list'); if (!layerList || !layerModel.length) return;
-        const idx = layerModel.findIndex(n => n.id === id);
+        const idx = layerModel.indexOf(el);
         if (idx < 0) return;
         const rowH = measureLayerRowHeight();
         // Rows are positioned inside layerItemsContainer, which sits below the pinned Canvas
@@ -1458,26 +1534,27 @@
         if (!mainSvg) { layerModel = []; layerItemsContainer.replaceChildren(); layerItemsContainer.style.height = '0px'; layerCountBadge.innerText = '0'; layersEmpty.classList.remove('hidden'); syncCanvasLayerRow(); return; }
         syncCanvasLayerRow();
 
-        layerModel = Array.from(mainSvg.querySelectorAll('path, polygon, polyline, rect, circle, ellipse, line'));
+        layerModel = layerShapes(mainSvg);
         layerCountBadge.innerText = layerModel.length;
         layersEmpty.classList.toggle('hidden', layerModel.length > 0);
 
         // Re-resolve live element refs for the current selection (they may have been
         // replaced by an undo/restore) and re-apply the canvas-selected class.
+        const live = (el) => el.isConnected ? el : findSvgElementById(el.id);
         if (selectedPath) {
-            const again = document.getElementById(selectedPath.id);
+            const again = live(selectedPath);
             if (again) { selectedPath = again; markSelected(selectedPath); }
         }
         if (selection.length > 1) {
-            selection = selection.map(s => document.getElementById(s.id)).filter(Boolean);
+            selection = selection.map(live).filter(Boolean);
             selection.forEach(el => markSelected(el));
         }
 
         renderLayerWindow();
     }
 
-    function toggleElementVisibility(id, btn) {
-        const el = document.getElementById(id); if (!el) return;
+    function toggleElementVisibility(el, btn) {
+        if (!el) return;
         const icon = btn.querySelector('i');
         if (el.style.display === 'none') { el.style.display=''; icon.className='fa-regular fa-eye text-[11px]'; showToast('Element visible'); }
         else { el.style.display='none'; icon.className='fa-regular fa-eye-slash text-[11px] text-zinc-600'; showToast('Element hidden'); if (selectedPath===el) clearHandlesOverlay(); }
@@ -1525,25 +1602,23 @@
         const imported = document.importNode(parsed, true);
         if (!imported.id) imported.id = oldId;
         if (imported.id !== oldId) {
-            const other = document.getElementById(imported.id);
-            if (other && other !== selectedPath) { imported.id = oldId; showToast('ID already in use — kept original'); }
+            const other = findSvgElementById(imported.id);
+            if ((other && other !== selectedPath) || PAGE_IDS.has(imported.id)) { imported.id = oldId; showToast('ID already in use — kept original'); }
         }
-        const finalId = imported.id;
 
         selectedPath.parentNode.replaceChild(imported, selectedPath);
         selectedPath = null; selectedHandle = null;
 
         let finalEl = imported;
-        if (finalEl.tagName === 'polygon' || finalEl.tagName === 'polyline') { convertPolygonToPath(finalEl); finalEl = document.getElementById(finalId); }
+        if (finalEl.tagName === 'polygon' || finalEl.tagName === 'polyline') finalEl = convertPolygonToPath(finalEl);
         if (finalEl && finalEl.tagName === 'path') {
             const abs = toAbsolute(parsePath(finalEl.getAttribute('d') || ''));
             if (abs.length) finalEl.setAttribute('d', serializePath(abs));
         }
 
         syncCanvasDataUI();
-        selectElementById(finalId);
-        const cur = document.getElementById(finalId);
-        if (cur) liveCodeInspector.value = cleanOuterHTML(cur);
+        selectElement(finalEl);
+        liveCodeInspector.value = cleanOuterHTML(finalEl);
         showToast('Applied code changes');
     }
 
@@ -1553,9 +1628,11 @@
         scheduleLayerRender();
     }
 
-    function selectElementById(id) {
-        const el = document.getElementById(id);
+    function selectElementById(id) { selectElement(findSvgElementById(id)); }
+    // Select one shape. Always called with the element itself.
+    function selectElement(el) {
         if (!el) return;
+        const id = el.id;
         if (canvasSelected) clearCanvasSelection();
         hideMultiPanel();
 
@@ -1571,7 +1648,7 @@
         selectedHandle = null;
         clearSegmentSelection();
         markSelected(el);
-        scrollLayerIntoView(id);   // re-renders the window → reflects the new active row
+        scrollLayerIntoView(el);   // re-renders the window → reflects the new active row
 
         selectionPlaceholder.classList.add('hidden');
         propertiesCard.classList.remove('hidden');
@@ -1621,6 +1698,14 @@
         const x = round2(vb.x), y = round2(vb.y);
         const w = Math.max(20, round2(vb.w)), h = Math.max(20, round2(vb.h));
         const box = `${x} ${y} ${w} ${h}`;
+        // A declared size with units ("100mm") scales with the artboard; anything else is dropped.
+        const old = getCanvasVB();
+        const rescale = (name, from, to) => {
+            const m = /^([\d.]+)([a-z]+)$/i.exec(svg.getAttribute('data-vs-' + name) || '');
+            if (m && from > 0) svg.setAttribute('data-vs-' + name, round2(parseFloat(m[1]) * to / from) + m[2]);
+            else svg.removeAttribute('data-vs-' + name);
+        };
+        if (old) { rescale('width', old.w, w); rescale('height', old.h, h); }
         svg.setAttribute('viewBox', box);
         svg.setAttribute('width', w);
         svg.setAttribute('height', h);
@@ -1758,7 +1843,7 @@
         if (canvasSelected) clearCanvasSelection();
         clearSelection();
         if (!els.length) return;
-        if (els.length === 1) { selectElementById(els[0].id); return; }
+        if (els.length === 1) { selectElement(els[0]); return; }
         selection = els.slice();
         selection.forEach(el => { markSelected(el); highlightLayer(el.id, true); });
         selectedPath = null; selectedHandle = null;
@@ -1771,10 +1856,10 @@
     // Shift-click: add the shape to the selection, or remove it if already selected
     function toggleInSelection(el) {
         const current = selection.slice();
-        const idx = current.findIndex(s => s.id === el.id);
+        const idx = current.indexOf(el);
         if (idx >= 0) current.splice(idx, 1); else current.push(el);
         if (current.length === 0) clearSelection();
-        else if (current.length === 1) selectElementById(current[0].id);
+        else if (current.length === 1) selectElement(current[0]);
         else selectMultiple(current);
     }
 
@@ -1824,7 +1909,8 @@
                 <button id="multi-delete" class="px-2 py-1.5 bg-red-500/10 hover:bg-red-500/20 text-red-400 text-[11px] rounded-lg border border-red-500/20 flex items-center gap-1.5"><i class="fa-solid fa-trash"></i> Delete all</button>
             </div>`;
         panel.insertBefore(div, panel.firstChild);
-        div.querySelector('#multi-fill').addEventListener('input', (e) => { if (!selection.length) return; HistoryManager.record(); selection.forEach(el => el.setAttribute('fill', e.target.value)); syncCanvasDataUI(); drawMultiSelection(); showToast('Filled selected layers'); });
+        div.querySelector('#multi-fill').addEventListener('input', (e) => { if (!selection.length) return; HistoryManager.beginLive(); selection.forEach(el => el.setAttribute('fill', e.target.value)); syncCanvasDataUI(); drawMultiSelection(); showToast('Filled selected layers'); });
+        div.querySelector('#multi-fill').addEventListener('change', () => HistoryManager.commitLive());   // one undo step per picker session
         div.querySelector('#multi-delete').addEventListener('click', () => { if (!selection.length) return; HistoryManager.record(); const n = selection.length; selection.forEach(el => el.remove()); clearSelection(); syncCanvasDataUI(); showToast(`Deleted ${n} layers`); });
     }
     function showMultiPanel(n) {
@@ -1868,13 +1954,19 @@
         const sp1 = pt1.matrixTransform(ctm), sp2 = pt2.matrixTransform(ctm);
         svgRect.x = Math.min(sp1.x, sp2.x); svgRect.y = Math.min(sp1.y, sp2.y);
         svgRect.width = Math.abs(sp2.x - sp1.x); svgRect.height = Math.abs(sp2.y - sp1.y);
-        const hits = [...svg.querySelectorAll('path, rect, circle, ellipse, polygon, polyline, line')].filter(el => {
-            if (el.style.display === 'none') return false;
-            try { return svg.checkIntersection(el, svgRect); } catch (_) {
+        // ONE query for everything the rectangle touches. (Asking per element with
+        // checkIntersection re-ran the hit test once per shape and froze large drawings.)
+        let hits = null;
+        if (typeof svg.getIntersectionList === 'function') {
+            try { hits = [...svg.getIntersectionList(svgRect, null)].filter(el => isLayerShape(el) && el.style.display !== 'none'); } catch (_) { hits = null; }
+        }
+        if (!hits) {   // browsers without getIntersectionList (Firefox): bounding-box overlap
+            hits = layerShapes(svg).filter(el => {
+                if (el.style.display === 'none') return false;
                 const r = el.getBoundingClientRect();
                 return !(r.right < box.left || r.left > box.right || r.bottom < box.top || r.top > box.bottom);
-            }
-        });
+            });
+        }
         if (!hits.length) { clearSelection(); showToast('Nothing selected'); return; }
         selectMultiple(hits);
         showToast(`${hits.length} layer${hits.length > 1 ? 's' : ''} selected`);
@@ -2168,7 +2260,7 @@
         }
         for (let i = 0; i < activeArcHandles.length; i++) {
             const ah = activeArcHandles[i], el = arcDoms[i];
-            if (el) { const s = 5; el.setAttribute('x', ah.x - s); el.setAttribute('y', ah.y - s); el.setAttribute('transform', `rotate(45 ${ah.x} ${ah.y})`); }
+            if (el) { const s = 4 / zoomLevel; el.setAttribute('x', ah.x - s); el.setAttribute('y', ah.y - s); el.setAttribute('transform', `rotate(45 ${ah.x} ${ah.y})`); }
         }
         for (const rec of lineRecs) {
             const a = activeHandles[rec.aIdx], c = activeCommands[rec.cmdIdx];
@@ -2196,8 +2288,20 @@
     }
 
     // ---------- drag start ----------
+    // A press only becomes a drag once the pointer has travelled DRAG_THRESHOLD px. Until
+    // then nothing moves, and a release is a plain click: no move, no snap, no weld, no undo step.
+    const DRAG_THRESHOLD = 3;
+    let dragOrigin = null, dragMoved = false;
+    function armDrag(e) { dragOrigin = { x: e.clientX, y: e.clientY }; dragMoved = false; }
+    function dragHasMoved(e) {
+        if (dragMoved) return true;
+        if (!dragOrigin || Math.hypot(e.clientX - dragOrigin.x, e.clientY - dragOrigin.y) <= DRAG_THRESHOLD) return false;
+        return (dragMoved = true);
+    }
+
     function startAnchorDrag(idx, e) {
         e.stopPropagation();
+        armDrag(e);
         hideModeNotice();
         didShapeInteract = true;
         dragMode = 'anchor'; dragIndex = idx;
@@ -2210,6 +2314,7 @@
     }
     function startControlDrag(idx, e) {
         e.stopPropagation();
+        armDrag(e);
         hideModeNotice();
         didShapeInteract = true;
         dragMode = 'control'; dragIndex = idx;
@@ -2217,6 +2322,7 @@
     }
     function startArcRadiusDrag(idx, e) {
         e.stopPropagation();
+        armDrag(e);
         hideModeNotice();
         didShapeInteract = true;
         dragMode = 'arc-radius'; dragIndex = idx;
@@ -2345,6 +2451,27 @@
         }
         HistoryManager.record();
         const ci = h.cmdIdx;
+        const mirror = (activeCommands[ci].type === 'M' && h.mirrors && h.mirrors.length) ? h.mirrors[0].cmdIdx : -1;
+        if (mirror > ci) {
+            // The start node of a closed subpath whose last segment returns to it: the node is
+            // BOTH the M and that closing segment's endpoint. Removing it follows the same rule
+            // as any other node — its incoming segment goes, its outgoing one now leaves from the
+            // previous node. Here the incoming segment is the closing one, and the previous node
+            // (the anchor before it) becomes the new start; Z still closes the loop.
+            const prevIdx = mirror - 1;
+            if (prevIdx <= ci + 1) {
+                // Only one other node besides the start → nothing but a degenerate sliver remains.
+                let end = mirror + 1;
+                while (end < activeCommands.length && activeCommands[end].type === 'Z') end++;
+                activeCommands.splice(ci, end - ci);
+            } else {
+                const prev = anchorOf(activeCommands[prevIdx]);
+                activeCommands[ci] = { type: 'M', args: [prev.x, prev.y] };
+                activeCommands.splice(mirror, 1);
+            }
+            finishAnchorDelete();
+            return;
+        }
         if (activeCommands[ci].type === 'M') {
             let ni = ci + 1;
             while (ni < activeCommands.length && activeCommands[ni].type === 'Z') ni++;
@@ -2354,6 +2481,10 @@
             }
         }
         activeCommands.splice(ci, 1);
+        finishAnchorDelete();
+    }
+    // Shared tail of deleteSelectedAnchor: tidy, write back, refresh.
+    function finishAnchorDelete() {
         // drop a dangling leading Z if any
         while (activeCommands.length && activeCommands[0].type === 'Z') activeCommands.shift();
         const cleaned = pruneLoneSubpaths(activeCommands);
@@ -2465,7 +2596,7 @@
     // Hit-testing is done in SCREEN space so tolerance is real pixels at any zoom.
     function tryInsertNodeAt(clientX, clientY) {
         const svg = getSvg(); if (!svg) return false;
-        const paths = [...svg.querySelectorAll('path')].filter(p => p.style.display !== 'none');
+        const paths = [...svg.querySelectorAll('path')].filter(p => p.style.display !== 'none' && isLayerShape(p));
         const candidates = [];
 
         for (const path of paths) {
@@ -2506,7 +2637,7 @@
         cmds.splice(best.idx, 0, { type: 'L', args: [snapped.x, snapped.y] });
         best.path.setAttribute('d', serializePath(cmds));
 
-        selectElementById(best.path.id);
+        selectElement(best.path);
         const newIdx = activeHandles.findIndex(h => h.cmdIdx === best.idx);
         if (newIdx >= 0) selectedHandle = { kind: 'anchor', index: newIdx };
         drawHandles();
@@ -2704,19 +2835,19 @@
         if (footerEl) footerEl.textContent = ver;
     }
 
+    // The changelog ships as changelog.js (window.CHANGELOG_MARKDOWN), generated from
+    // CHANGELIST.md by `make sync`. A script tag works from file:// too, where fetch() does not.
     function openChangelog() {
         const box = document.getElementById('changelog-content');
         if (!changelogRendered) {
-            box.innerHTML = '<p class="text-zinc-500">Loading…</p>';
-            fetch('CHANGELIST.md', { cache: 'no-store' })
-                .then(r => (r.ok ? r.text() : Promise.reject()))
-                .then(md => {
-                    box.innerHTML = (typeof marked !== 'undefined' && marked.parse)
-                        ? marked.parse(md)
-                        : '<pre class="whitespace-pre-wrap text-xs">' + md.replace(/</g, '&lt;') + '</pre>';
-                    changelogRendered = true;
-                })
-                .catch(() => { box.innerHTML = '<p class="text-zinc-500">Changelog could not be loaded.</p>'; });
+            const md = (typeof window !== 'undefined' && window.CHANGELOG_MARKDOWN) || '';
+            if (!md) box.innerHTML = '<p class="text-zinc-500">Changelog could not be loaded.</p>';
+            else {
+                box.innerHTML = (typeof marked !== 'undefined' && marked.parse)
+                    ? marked.parse(md)
+                    : '<pre class="whitespace-pre-wrap text-xs">' + md.replace(/&/g, '&amp;').replace(/</g, '&lt;') + '</pre>';
+                changelogRendered = true;
+            }
         }
         document.getElementById('changelog-modal').classList.remove('hidden');
     }
@@ -2791,7 +2922,7 @@
             r.setAttribute('width', round2(w)); r.setAttribute('height', round2(h));
             r.setAttribute('fill', '#3b82f6'); r.setAttribute('stroke', '#ffffff'); r.setAttribute('stroke-width', '2');
             mainSvg.appendChild(r); drawingPoints = []; clearHandlesOverlay();
-            syncCanvasDataUI(); switchCurrentEditorMode('select'); selectElementById(r.id);
+            syncCanvasDataUI(); switchCurrentEditorMode('select'); selectElement(r);
             showToast('Rectangle created');
         } else if (currentMode === 'draw-circle') {
             // First click sets the center; second click sets the radius (cursor distance).
@@ -2805,7 +2936,7 @@
             c.setAttribute('cx', round2(c0.x)); c.setAttribute('cy', round2(c0.y)); c.setAttribute('r', round2(rad));
             c.setAttribute('fill', '#ec4899'); c.setAttribute('stroke', '#ffffff'); c.setAttribute('stroke-width', '2');
             mainSvg.appendChild(c); drawingPoints = []; clearHandlesOverlay();
-            syncCanvasDataUI(); switchCurrentEditorMode('select'); selectElementById(c.id);
+            syncCanvasDataUI(); switchCurrentEditorMode('select'); selectElement(c);
             showToast('Circle created');
         } else if (currentMode === 'draw-ellipse') {
             // First click sets the center; second click sets the radii (|dx|, |dy| to cursor).
@@ -2820,7 +2951,7 @@
             el.setAttribute('rx', round2(rx)); el.setAttribute('ry', round2(ry));
             el.setAttribute('fill', '#8b5cf6'); el.setAttribute('stroke', '#ffffff'); el.setAttribute('stroke-width', '2');
             mainSvg.appendChild(el); drawingPoints = []; clearHandlesOverlay();
-            syncCanvasDataUI(); switchCurrentEditorMode('select'); selectElementById(el.id);
+            syncCanvasDataUI(); switchCurrentEditorMode('select'); selectElement(el);
             showToast('Ellipse created');
         } else if (currentMode === 'draw-line') {
             // First click sets the start; second sets the end. Snapping either endpoint onto an
@@ -2862,7 +2993,7 @@
             p.setAttribute('fill', 'none');
             L.remove(); mainSvg.appendChild(p);
             drawingPoints = []; lineStartSnap = null; clearHandlesOverlay();
-            syncCanvasDataUI(); switchCurrentEditorMode('select'); selectElementById(p.id);
+            syncCanvasDataUI(); switchCurrentEditorMode('select'); selectElement(p);
             showToast('Lines joined into a path');
             return;
         }
@@ -2874,7 +3005,7 @@
             else { const p0 = anchorOf(cmds[0]); cmds.splice(0, 1, { type: 'M', args: [round2(ql.x), round2(ql.y)] }, { type: 'L', args: [round2(p0.x), round2(p0.y)] }); }
             P.setAttribute('d', serializePath(cmds));
             drawingPoints = []; lineStartSnap = null; clearHandlesOverlay();
-            syncCanvasDataUI(); switchCurrentEditorMode('select'); selectElementById(P.id);
+            syncCanvasDataUI(); switchCurrentEditorMode('select'); selectElement(P);
             showToast('Line added to path');
             return;
         }
@@ -2885,7 +3016,7 @@
         ln.setAttribute('fill', 'none'); ln.setAttribute('stroke', '#10b981');
         ln.setAttribute('stroke-width', '2'); ln.setAttribute('stroke-linecap', 'round');
         mainSvg.appendChild(ln); drawingPoints = []; lineStartSnap = null; clearHandlesOverlay();
-        syncCanvasDataUI(); switchCurrentEditorMode('select'); selectElementById(ln.id);
+        syncCanvasDataUI(); switchCurrentEditorMode('select'); selectElement(ln);
         showToast('Line created');
     }
 
@@ -3035,7 +3166,7 @@
         P.setAttribute('d', serializePath(toAbsolute(parsePath(d))));
         if (!P.getAttribute('fill') || P.getAttribute('fill') === 'none') P.setAttribute('fill', '#10b981');
         drawingPoints = []; penAttach = null; clearHandlesOverlay();
-        syncCanvasDataUI(); switchCurrentEditorMode('select'); selectElementById(P.id);
+        syncCanvasDataUI(); switchCurrentEditorMode('select'); selectElement(P);
         showToast('Shape connected & closed');
     }
 
@@ -3066,7 +3197,7 @@
         P.setAttribute('d', serializePath(toAbsolute(parsePath(d))));
         if (!P.getAttribute('fill') || P.getAttribute('fill') === 'none') P.setAttribute('fill', '#10b981');
         drawingPoints = []; penAttach = null; clearHandlesOverlay();
-        syncCanvasDataUI(); switchCurrentEditorMode('select'); selectElementById(P.id);
+        syncCanvasDataUI(); switchCurrentEditorMode('select'); selectElement(P);
         showToast('Shape connected & closed');
     }
 
@@ -3086,7 +3217,7 @@
         if (!closed) { p.setAttribute('stroke-linecap', 'round'); p.setAttribute('stroke-linejoin', 'round'); }
         getSvg().appendChild(p);
         drawingPoints = []; penAttach = null; clearHandlesOverlay();
-        syncCanvasDataUI(); switchCurrentEditorMode('select'); selectElementById(p.id);
+        syncCanvasDataUI(); switchCurrentEditorMode('select'); selectElement(p);
         showToast(closed ? 'Closed shape saved' : 'Open path saved');
     }
 
@@ -3109,7 +3240,7 @@
         if (!closed) { p.setAttribute('stroke-linecap', 'round'); p.setAttribute('stroke-linejoin', 'round'); }
         getSvg().appendChild(p);
         drawingPoints = []; penAttach = null; clearHandlesOverlay();
-        syncCanvasDataUI(); switchCurrentEditorMode('select'); selectElementById(p.id);
+        syncCanvasDataUI(); switchCurrentEditorMode('select'); selectElement(p);
         showToast(closed ? 'Closed shape saved' : 'Arc path saved');
     }
 
@@ -3162,6 +3293,9 @@
             return;
         }
         if (dragMode === 'canvas-resize') { doCanvasResize(e); return; }
+
+        // Shape / group / node drags wait for real movement (see DRAG_THRESHOLD).
+        if (dragMode && !dragHasMoved(e)) return;
 
         if (dragMode === 'group') {
             const u = clientToSvgUser(e.clientX, e.clientY);
@@ -3225,7 +3359,11 @@
     function handleDragEnd(e) {
         clearSnapHighlight();
         const hasPt = e && typeof e.clientX === 'number';
-        if (dragMode === 'marquee') { finalizeMarquee(); }
+        // Released without really moving → it was a click. Selection already happened on
+        // mousedown; nothing was changed, so there is nothing to snap, weld or record.
+        const wasClick = !dragMoved && (dragMode === 'group' || dragMode === 'shape' || dragMode === 'anchor' || dragMode === 'control' || dragMode === 'arc-radius');
+        if (wasClick) { HistoryManager.cancel(); }
+        else if (dragMode === 'marquee') { finalizeMarquee(); }
         else if (dragMode === 'group') {
             // Align-only: snap the whole group so the nearest member/target pair coincides (no merge).
             if (hasPt) {
@@ -3275,6 +3413,7 @@
         document.body.classList.remove('node-dragging');
         marquePending = null;
         dragMode = null; dragIndex = null; shapeDragStart = null; canvasResizeStart = null; canvasResizeDir = null; groupDragStart = null;
+        dragOrigin = null; dragMoved = false;
     }
 
     // =============================================================
@@ -3373,13 +3512,32 @@
     // =============================================================
     //  EVENT WIRING
     // =============================================================
+    // Is the user typing text here? (Sliders, checkboxes and colour wells are not text entry.)
+    function isTextEntry(el) {
+        if (!el) return false;
+        if (el.tagName === 'TEXTAREA' || el.isContentEditable) return true;
+        if (el.tagName !== 'INPUT') return false;
+        return !['checkbox', 'radio', 'range', 'color', 'button', 'submit', 'reset', 'file', 'image'].includes((el.type || '').toLowerCase());
+    }
+    // The close function of the top-most open dialog/overlay, or null when none is open.
+    function topModalCloser() {
+        const open = (id) => { const m = document.getElementById(id); return m && !m.classList.contains('hidden'); };
+        if (dialogIsOpen()) return () => closeAppDialog(true);
+        if (open('help-modal')) return closeHelp;
+        if (open('changelog-modal')) return closeChangelog;
+        if (open('cheatsheet-modal')) return closeCheatSheet;
+        if (open('export-modal')) return closeExportModal;
+        if (open('saved-panel')) return closeSavedPanel;
+        return null;
+    }
+
     function registerGlobalEvents() {
         // Selection + shape-drag start (Pointer / Node modes)
         svgSandbox.addEventListener('mousedown', (e) => {
             if (isPanTrigger(e)) return;                    // let the viewport pan instead
             if (currentMode !== 'select' && currentMode !== 'node') return;
-            const el = e.target.closest('path, polygon, polyline, rect, circle, ellipse, line');
-            if (!el || !svgSandbox.contains(el)) return;
+            const el = shapeFromTarget(e.target);
+            if (!el) return;
             e.stopPropagation();
             didShapeInteract = true;
             if (currentMode === 'node') hideModeNotice();
@@ -3388,18 +3546,19 @@
             if (e.shiftKey && currentMode === 'select') { toggleInSelection(el); return; }
 
             // If this shape is part of a multi-selection, drag the WHOLE group together
-            if (selection.length > 1 && selection.some(s => s.id === el.id)) {
+            if (selection.length > 1 && selection.includes(el)) {
                 const u = clientToSvgUser(e.clientX, e.clientY);
                 groupDragStart = { ux: u.x, uy: u.y, items: selection.map(s => { const t = getTransformState(s); return { el: s, tx: t.tx, ty: t.ty, deg: t.deg, sc: t.sc }; }) };
                 dragMode = 'group';
+                armDrag(e);
                 refreshSnapTargets();          // targets reflect geometry before the group moves
                 HistoryManager.begin();
                 return;
             }
 
             // Otherwise select just this one and start a single-shape move
-            if (!selectedPath || selectedPath.id !== el.id || selection.length > 1) {
-                selectElementById(el.id);          // clears any node sub-selection internally
+            if (selectedPath !== el || selection.length > 1) {
+                selectElement(el);          // clears any node sub-selection internally
             } else if (selectedHandle || selectedSegment) {
                 // Same element already selected, but a node/segment was sub-selected → clicking the
                 // body clears it so the next Delete removes the whole element, not just the node.
@@ -3411,6 +3570,7 @@
             const { tx, ty, deg } = getTransformState(selectedPath);
             shapeDragStart = { ux: u.x, uy: u.y, tx, ty, deg };
             dragMode = 'shape';
+            armDrag(e);
             refreshSnapTargets();              // targets reflect geometry before the element moves
             HistoryManager.begin();
         });
@@ -3420,7 +3580,7 @@
             if (currentMode.startsWith('draw-')) { handleCanvasClick(e); return; }
             if (didMarquee) { didMarquee = false; return; }
             didShapeInteract = false;
-            const el = e.target.closest('path, polygon, polyline, rect, circle, ellipse, line');
+            const el = shapeFromTarget(e.target);
             if (el) return;                 // shape selection handled on mousedown
             e.stopPropagation();
             selectCanvas();                 // clicked empty artboard → select the canvas
@@ -3450,8 +3610,8 @@
         viewportArea.addEventListener('contextmenu', (e) => {
             e.preventDefault();
             if (e.ctrlKey || e.metaKey) return;            // Ctrl/Cmd is the pan modifier, not a menu trigger
-            const el = e.target.closest('path, polygon, polyline, rect, circle, ellipse, line');
-            if (el && svgSandbox.contains(el)) selectElementById(el.id);
+            const el = shapeFromTarget(e.target);
+            if (el) selectElement(el);
             if (selectedPath) {
                 contextMenu.style.left = `${e.clientX}px`;
                 contextMenu.style.top = `${e.clientY}px`;
@@ -3484,15 +3644,39 @@
 
         // Keyboard
         window.addEventListener('keydown', (e) => {
-            // Undo/redo work even while a field is focused (Ctrl/Cmd+Z, Ctrl/Cmd+Y, Cmd+Shift+Z)
-            if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'z') {
-                e.preventDefault();
-                if (e.shiftKey) HistoryManager.redoAction(); else HistoryManager.undoAction();
+            const focused = document.activeElement;
+            const typing = isTextEntry(focused);
+
+            // Escape always works: it closes the top dialog first, wherever the focus is.
+            if (e.key === 'Escape') {
+                const closeTop = topModalCloser();
+                if (closeTop) { closeTop(); return; }
+                if (typing) { focused.blur(); return; }        // leave the field; keep the selection
+                if (currentMode === 'draw-path') finishDrawingPath();
+                else if (currentMode === 'draw-arc') finishDrawingArc(false);
+                else if ((currentMode === 'draw-rect' || currentMode === 'draw-circle' || currentMode === 'draw-ellipse' || currentMode === 'draw-line') && drawingPoints.length) { drawingPoints = []; lineStartSnap = null; clearHandlesOverlay(); showToast('Drawing cancelled'); }
+                else { clearSelection(); clearCanvasSelection(); switchCurrentEditorMode('select'); }
                 return;
             }
-            if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'y') { e.preventDefault(); HistoryManager.redoAction(); return; }
 
-            if (document.activeElement.tagName === 'INPUT' || document.activeElement.tagName === 'TEXTAREA') return;
+            // Enter in a one-line field commits it and hands the keyboard back to the canvas,
+            // so the next Ctrl/Cmd+Z undoes that edit rather than the text typed to make it.
+            if (e.key === 'Enter' && typing && focused.tagName === 'INPUT') { focused.blur(); return; }
+
+            // Undo/redo (Ctrl/Cmd+Z, Ctrl/Cmd+Y, Cmd+Shift+Z). In a text field the browser's own
+            // text undo applies instead; under a dialog or mid-drag the canvas is not touched.
+            const mod = e.ctrlKey || e.metaKey, k = e.key.toLowerCase();
+            if (mod && (k === 'z' || k === 'y')) {
+                if (typing) return;
+                e.preventDefault();
+                if (topModalCloser() || dragMode) return;
+                if (k === 'y' || e.shiftKey) HistoryManager.redoAction(); else HistoryManager.undoAction();
+                return;
+            }
+
+            // Every other shortcut acts on the canvas: not while a dialog is open or a control has focus.
+            if (topModalCloser()) return;
+            if (focused && (focused.tagName === 'INPUT' || focused.tagName === 'TEXTAREA' || focused.tagName === 'SELECT')) return;
 
             if (e.key === 'Delete' || e.key === 'Backspace') {
                 e.preventDefault();
@@ -3507,18 +3691,6 @@
                 } else if (canvasSelected) {
                     promptClearCanvas();                        // Canvas selected → confirm before clearing
                 }
-                return;
-            }
-            if (e.key === 'Escape') {
-                if (dialogIsOpen()) { closeAppDialog(true); return; }
-                if (!document.getElementById('help-modal').classList.contains('hidden')) { closeHelp(); return; }
-                if (!document.getElementById('changelog-modal').classList.contains('hidden')) { closeChangelog(); return; }
-                if (!document.getElementById('cheatsheet-modal').classList.contains('hidden')) { closeCheatSheet(); return; }
-                if (!document.getElementById('export-modal').classList.contains('hidden')) { closeExportModal(); return; }
-                if (currentMode === 'draw-path') finishDrawingPath();
-                else if (currentMode === 'draw-arc') finishDrawingArc(false);
-                else if ((currentMode === 'draw-rect' || currentMode === 'draw-circle' || currentMode === 'draw-ellipse' || currentMode === 'draw-line') && drawingPoints.length) { drawingPoints = []; lineStartSnap = null; clearHandlesOverlay(); showToast('Drawing cancelled'); }
-                else { clearSelection(); clearCanvasSelection(); switchCurrentEditorMode('select'); }
                 return;
             }
             if (e.key === 'Enter' && currentMode === 'draw-path') { e.preventDefault(); finishDrawingPath(); return; }
@@ -3688,7 +3860,7 @@
         setTransformState(clone, { tx: s.tx + 15, ty: s.ty + 15, deg: s.deg });
         getSvg().appendChild(clone);
         syncCanvasDataUI();
-        selectElementById(clone.id);
+        selectElement(clone);
         showToast('Element duplicated');
     }
 
@@ -3766,7 +3938,8 @@
 
     // Build a clean, self-contained SVG string (editor chrome stripped) plus its
     // natural pixel dimensions — shared by both the SVG and PNG export paths.
-    function buildExportSvg() {
+    // raster=true (PNG): the root gets plain pixel dimensions so every browser can rasterise it.
+    function buildExportSvg(raster) {
         const mainSvg = getSvg();
         if (!mainSvg) return null;
         // Work on a copy; the live drawing (and its selection) is left alone. The copy keeps
@@ -3780,9 +3953,11 @@
         const vb = (mainSvg.getAttribute('viewBox') || '').split(/[ ,]+/).map(Number);
         const width  = parseFloat(mainSvg.getAttribute('width'))  || (vb.length === 4 ? vb[2] : 0) || 500;
         const height = parseFloat(mainSvg.getAttribute('height')) || (vb.length === 4 ? vb[3] : 0) || 500;
-        // Guarantee an intrinsic size so <img> rasterizes the SVG correctly for PNG.
-        clone.setAttribute('width', width);
-        clone.setAttribute('height', height);
+        // Guarantee an intrinsic size so <img> rasterizes the SVG correctly for PNG — using the
+        // size the file originally declared (units and all) when there is one.
+        clone.setAttribute('width', (!raster && clone.getAttribute('data-vs-width')) || width);
+        clone.setAttribute('height', (!raster && clone.getAttribute('data-vs-height')) || height);
+        clone.removeAttribute('data-vs-width'); clone.removeAttribute('data-vs-height');
 
         const svgString = new XMLSerializer().serializeToString(clone);
 
@@ -3807,7 +3982,7 @@
 
     // Rasterize the clean SVG onto a canvas and download as PNG.
     function triggerPNGDownload(scale, bgColor, explicitSize = null) {
-        const built = buildExportSvg();
+        const built = buildExportSvg(true);
         if (!built) { triggerAlert('Empty Workspace', 'Nothing loaded to export yet.'); return; }
         const outW = explicitSize ? Math.max(1, Math.round(explicitSize.w)) : Math.max(1, Math.round(built.width  * scale));
         const outH = explicitSize ? Math.max(1, Math.round(explicitSize.h)) : Math.max(1, Math.round(built.height * scale));

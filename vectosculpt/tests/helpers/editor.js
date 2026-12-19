@@ -318,8 +318,16 @@ async function exportSvgText(page) {
   return fs.readFileSync(await download.path(), 'utf8');
 }
 
+/** The (x, y) of an element's leading translate(), or {x:0,y:0} when it has no transform. */
+async function translateOf(locator) {
+  const t = (await locator.getAttribute('transform')) || '';
+  const m = /translate\(\s*(-?[\d.e-]+)(?:[ ,]+(-?[\d.e-]+))?\s*\)/.exec(t);
+  return m ? { x: +m[1], y: +(m[2] || 0) } : { x: 0, y: 0 };
+}
+
 module.exports = {
   APP_URL,
+  translateOf,
   importSvg,
   svgDoc,
   exportSvgText,

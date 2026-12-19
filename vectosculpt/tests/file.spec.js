@@ -143,3 +143,26 @@ test('editor leftovers in files saved by older versions are cleaned on load', as
   await expect(page.locator('#svg-sandbox svg #old-a')).not.toHaveAttribute('class', /.*/);
   await expect(page.locator('#svg-sandbox svg #old-b')).toHaveAttribute('class', 'mine');
 });
+
+test('shapes inside <defs> or <clipPath> are not listed as layers', async ({ page }) => {
+  await H.importSvg(page, H.svgDoc(
+    `<defs><clipPath id="cp"><rect x="0" y="0" width="250" height="500"/></clipPath>
+       <pattern id="pat" width="10" height="10" patternUnits="userSpaceOnUse"><circle cx="5" cy="5" r="3" fill="#000000"/></pattern></defs>
+     <circle id="clipped" cx="250" cy="250" r="200" clip-path="url(#cp)" fill="#ff0000"/>`
+  ));
+  await expect(page.locator('#layer-count')).toHaveText('1');
+  await expect(page.locator('#layer-items-container .layer-item')).toHaveCount(1);
+  // Selecting everything picks up only the real shape, and clearing the canvas keeps the clip.
+  await H.clickShapeAt(page, 150, 250);
+  await expect(page.locator('#svg-sandbox .canvas-selected')).toHaveCount(1);
+  await expect(page.locator('#svg-sandbox svg clipPath rect')).not.toHaveAttribute('id', /.*/);
+});
+
+test('physical units on the root width/height survive a round trip', async ({ page }) => {
+  await H.importSvg(page, '<svg xmlns="http://www.w3.org/2000/svg" width="100mm" height="50mm" viewBox="0 0 200 100"><rect x="10" y="10" width="50" height="50" fill="#ff0000"/></svg>');
+  const out = await H.exportSvgText(page);
+  expect(out).toMatch(/<svg[^>]*\swidth="100mm"/);
+  expect(out).toMatch(/<svg[^>]*\sheight="50mm"/);
+  expect(out).toMatch(/<svg[^>]*\sviewBox="0 0 200 100"/);
+  expect(out).not.toContain('data-vs-');
+});

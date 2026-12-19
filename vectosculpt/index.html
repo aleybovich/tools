@@ -8,7 +8,7 @@
     <script src="assets/js/tailwind/3.4.17/tailwind.js"></script>
     <script src="assets/js/marked/12.0.0/marked.min.js"></script>
     <link href="assets/css/font-awesome/6.4.0/all.min.css" rel="stylesheet">
-    <link href="vs.css" rel="stylesheet">
+    <link href="vs.css?v=2.2.2" rel="stylesheet">
     <script>
         // Apply the saved theme before first paint so there's no flash of the
         // wrong colors. Default is light; dark is remembered once chosen.
@@ -642,7 +642,7 @@
         </div>
     </footer>
 
-    <!-- Changelog Modal (rendered from CHANGELIST.md) -->
+    <!-- Changelog Modal (rendered from CHANGELIST.md via the generated changelog.js) -->
     <div id="changelog-modal" class="hidden fixed inset-0 bg-black/60 backdrop-blur-sm flex items-center justify-center z-[100] p-4" onclick="if(event.target===this)closeChangelog()">
         <div class="bg-zinc-900 border border-zinc-800 rounded-xl w-full max-w-2xl max-h-[88vh] flex flex-col shadow-2xl animate-in fade-in zoom-in-95 duration-200">
             <div class="flex items-center justify-between px-5 py-4 border-b border-zinc-800 shrink-0">
@@ -663,8 +663,11 @@
         </div>
     </div>
 
-    <script src="version.js"></script>
-    <script src="help.js"></script>
-    <script src="vs.js"></script>
+    <!-- Local assets carry ?v=<version> so a static host's cache can't serve a stale mix after a
+         release. The tokens and changelog.js are written by sync-version.js (`make sync`). -->
+    <script src="version.js?v=2.2.2"></script>
+    <script src="help.js?v=2.2.2"></script>
+    <script src="changelog.js?v=2.2.2"></script>
+    <script src="vs.js?v=2.2.2"></script>
 </body>
 </html>
