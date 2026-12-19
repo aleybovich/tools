@@ -1,5 +1,28 @@
 # Changelog
 
+## v2.2.5
+
+### Fixes
+
+- **Shapes that come with their own transform keep it.** A shape imported with
+  a skew, a stretch, a mirror or a rotation around some far-off point used to
+  lose that the moment it was moved: dragging it, or pressing an arrow key
+  once, could squash it, straighten it or throw it across the page. Moving,
+  rotating, resizing and duplicating such a shape now changes only what you
+  asked for.
+- **Shapes inside a transformed group are edited where you see them.** For a
+  shape inside a group that is moved, scaled or rotated, the selection outline
+  and the node handles used to be drawn in the wrong place, and dragging moved
+  the shape further than the pointer (twice as far in a group scaled 2×). The
+  outline and handles now sit on the shape, it follows the pointer exactly, and
+  a duplicate stays in the same group, next to the original. Joining two paths
+  inside such a group keeps them in place as well.
+- **A rotated shape no longer jumps after its nodes are edited.** Rotating a
+  shape, reshaping it in Node Sculptor and then nudging it used to make it
+  leap sideways. It now moves by exactly one step.
+
+Drawings saved by earlier versions open and edit as before.
+
 ## v2.2.4
 
 ### Improvements

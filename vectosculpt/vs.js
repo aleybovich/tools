@@ -45,6 +45,8 @@
     let lineRecs = [];                     // control-connector lines: { el, aIdx, cmdIdx, xi, yi }
     let overlaySig = '';                   // structural signature of what drawHandles last drew
     let selectedAnchorDom = null;          // the anchor circle currently drawn as the selected node
+    let overlayParentTf = '';              // transform of the selected shape's parent, as the overlay group's prefix
+    let overlayVs = 1;                     // 1 / the selected shape's total scale (keeps handles a constant size)
     let multiOutlines = [];                // multi-selection overlay: { el, g } per selected shape
     let multiFrame = null;                 // multi-selection frame: { el, x, y } as last drawn
 
@@ -550,45 +552,177 @@
     }
 
     // =============================================================
-    //  TRANSFORM STATE  (translate + rotate around stable center)
+    //  TRANSFORM STATE
     // =============================================================
-    function getTransformState(el) {
-        const t = el.getAttribute('transform') || '';
-        let tx=0, ty=0, deg=0, sc=1;
-        const tr = t.match(/translate\(([^)]+)\)/);   // first translate = user translate (see setTransformState)
-        const ro = t.match(/rotate\(([^)]+)\)/);
-        const scl = t.match(/scale\(([^)]+)\)/);
-        if (tr) { const p = tr[1].split(/[ ,]+/).map(Number); tx=p[0]||0; ty=p[1]||0; }
-        if (ro) { const p = ro[1].split(/[ ,]+/).map(Number); deg=p[0]||0; }
-        if (scl) { const p = scl[1].split(/[ ,]+/).map(Number); sc = p[0] || 1; }
-        return { tx, ty, deg, sc };
+    // What the editor does to a shape is a move, a rotation and a uniform scale about a pivot.
+    // It keeps them at the FRONT of the transform attribute, in a fixed form:
+    //
+    //     translate(tx ty)  translate(px py) rotate(deg) scale(sc) translate(-px -py)  <base>
+    //
+    // Whatever else the attribute holds is the shape's own transform as its file wrote it
+    // (matrix(), skewX(), a non-uniform scale, several steps...). That is the `base`: it is
+    // never interpreted, only carried along behind the editor's part, so moving or rotating
+    // such a shape composes with what was there instead of replacing it.
+    //
+    // The attribute itself is the only state: it is parsed on every read, so Raw Code edits,
+    // undo and files written by older versions (same form, no base) need no special care.
+    // The pivot is part of that state. It moves to the shape's current centre only when the
+    // rotation or scale is CHANGED, and then the move is corrected so nothing jumps on screen.
+    function readTransformFn(str) {
+        const m = /^[\s,]*([a-zA-Z]+)\s*\(([^)]*)\)/.exec(str);
+        if (!m) return null;
+        const args = m[2].trim().split(/[\s,]+/).filter(Boolean).map(Number);
+        if (!args.length || args.some(n => !isFinite(n))) return null;
+        return { name: m[1], args, rest: str.slice(m[0].length) };
     }
-    // Missing fields are preserved from the element's current state (so callers that only
-    // touch translate/rotate never clobber an existing scale, and vice-versa).
-    function setTransformState(el, st) {
-        const cur = getTransformState(el);
-        const tx  = st.tx  != null ? st.tx  : cur.tx;
-        const ty  = st.ty  != null ? st.ty  : cur.ty;
-        const deg = st.deg != null ? st.deg : cur.deg;
-        const sc  = st.sc  != null ? st.sc  : cur.sc;
-        const spun = deg || sc !== 1;
-        let parts = [];
-        // user translate is always emitted first when anything else is present, so the
-        // "first translate" that getTransformState reads back is unambiguously (tx,ty)
-        if (tx || ty || spun) parts.push(`translate(${round2(tx)} ${round2(ty)})`);
-        if (spun) {                          // rotate + scale about the shape's own center
-            // Measured only when there IS a pivot: getBBox right after a transform write forces
-            // layout, which made every step of a plain move pay for it once per shape.
-            const bb = el.getBBox();         // local, pre-transform → stable center
-            const cx = bb.x + bb.width/2, cy = bb.y + bb.height/2;
-            parts.push(`translate(${round2(cx)} ${round2(cy)})`);
-            if (deg)      parts.push(`rotate(${round2(deg)})`);
-            if (sc !== 1) parts.push(`scale(${round2(sc)})`);
-            parts.push(`translate(${round2(-cx)} ${round2(-cy)})`);
+    // "translate(px py) [rotate(deg)] [scale(sc)] translate(-px -py)" (or the equivalent
+    // rotate(deg px py)) at the start of `str`, or null.
+    function readPivotGroup(str) {
+        const f = readTransformFn(str);
+        if (!f) return null;
+        if (f.name === 'rotate' && f.args.length === 3 && f.args[0]) return { deg: f.args[0], sc: 1, px: f.args[1], py: f.args[2], rest: f.rest };
+        if (f.name !== 'translate' || f.args.length > 2) return null;
+        const px = f.args[0], py = f.args[1] || 0;
+        let g = readTransformFn(f.rest), deg = 0, sc = 1;
+        if (g && g.name === 'rotate' && g.args.length === 1) { deg = g.args[0]; g = readTransformFn(g.rest); }
+        if (g && g.name === 'scale' && (g.args.length === 1 || (g.args.length === 2 && g.args[0] === g.args[1]))) { sc = g.args[0]; g = readTransformFn(g.rest); }
+        if (!g || g.name !== 'translate' || g.args.length > 2 || (!deg && sc === 1)) return null;
+        const back = (a, b) => Math.abs(a + b) <= 1e-6 * Math.max(1, Math.abs(a));
+        if (!back(px, g.args[0]) || !back(py, g.args[1] || 0)) return null;
+        return { deg, sc, px, py, rest: g.rest };
+    }
+    function parseTransform(str) {
+        const st = { tx: 0, ty: 0, deg: 0, sc: 1, px: 0, py: 0, base: '' };
+        let rest = str || '';
+        let g = readPivotGroup(rest);
+        if (!g) {
+            const f = readTransformFn(rest);
+            if (f && f.name === 'translate' && f.args.length <= 2) { st.tx = f.args[0]; st.ty = f.args[1] || 0; rest = f.rest; g = readPivotGroup(rest); }
         }
+        if (g) { st.deg = g.deg; st.sc = g.sc; st.px = g.px; st.py = g.py; rest = g.rest; }
+        st.base = rest.replace(/^[\s,]+/, '').trim();
+        return st;
+    }
+    // A base transform as a matrix (null for none, or for one the browser cannot read).
+    const baseMatrixCache = new Map();
+    function baseMatrix(base) {
+        if (!base) return null;
+        let m = baseMatrixCache.get(base);
+        if (m === undefined) {
+            const probe = createNS('g');
+            probe.setAttribute('transform', base);
+            const list = probe.transform.baseVal;
+            m = list.numberOfItems ? list.consolidate().matrix : null;
+            if (baseMatrixCache.size > 500) baseMatrixCache.clear();
+            baseMatrixCache.set(base, m);
+        }
+        return m;
+    }
+    function getTransformState(el) {
+        const st = parseTransform(el.getAttribute('transform'));
+        // A transform the browser rejects is ignored as a whole when drawing: read it as none.
+        if (st.base && !baseMatrix(st.base)) return { tx: 0, ty: 0, deg: 0, sc: 1, px: 0, py: 0, base: '' };
+        return st;
+    }
+    // Translate and pivot are written in the space of the shape's parent, with the precision
+    // that fits it (2 decimals on an ordinary canvas, as always).
+    function transformDecimals(el) {
+        const p = el.parentNode;
+        return coordDecimals(p && p.nodeType === 1 && p.isConnected && typeof p.getScreenCTM === 'function' ? p : null);
+    }
+    function writeTransformState(el, st) {
+        const dec = transformDecimals(el), r = (n) => roundTo(n, dec);
+        const spun = st.deg || st.sc !== 1;
+        const parts = [];
+        // The move comes first whenever anything follows it, so it reads back unambiguously.
+        if (st.tx || st.ty || spun) parts.push(`translate(${r(st.tx)} ${r(st.ty)})`);
+        if (spun) {
+            parts.push(`translate(${r(st.px)} ${r(st.py)})`);
+            if (st.deg)      parts.push(`rotate(${roundTo(st.deg, 2)})`);
+            if (st.sc !== 1) parts.push(`scale(${roundTo(st.sc, 4)})`);
+            parts.push(`translate(${r(-st.px)} ${r(-st.py)})`);
+        }
+        if (st.base) parts.push(st.base);
         if (parts.length) el.setAttribute('transform', parts.join(' '));
         else el.removeAttribute('transform');
     }
+    // Where a rotation/scale of `el` should turn: the centre of the shape as it is drawn
+    // before the editor's own part applies (its local box centre, seen through its base).
+    function shapePivot(el, base) {
+        let bb;
+        try { bb = el.getBBox(); } catch (_) { return { x: 0, y: 0 }; }   // local, pre-transform
+        const B = baseMatrix(base);
+        const c = B ? applyMatrix(B, bb.x + bb.width/2, bb.y + bb.height/2) : { x: bb.x + bb.width/2, y: bb.y + bb.height/2 };
+        const dec = transformDecimals(el);
+        return { x: roundTo(c.x, dec), y: roundTo(c.y, dec) };
+    }
+    // Change some of tx / ty / deg / sc; everything not given (and the base) is kept.
+    function setTransformState(el, st) {
+        const cur = getTransformState(el);
+        const next = Object.assign({}, cur);
+        for (const k of ['tx', 'ty', 'deg', 'sc']) if (st[k] != null) next[k] = st[k];
+        const spun = next.deg || next.sc !== 1, wasSpun = cur.deg || cur.sc !== 1;
+        if (spun && (!wasSpun || next.deg !== cur.deg || next.sc !== cur.sc)) {
+            // The rotation or scale is changing: turn about the shape's centre as it is NOW
+            // (its nodes may have been edited since the pivot was set). Re-centring the pivot
+            // of an already rotated shape shifts it, so the move takes that shift back:
+            //     T(t)·K(P) = T(t')·K(P')   ⇒   t' = t + (I − RS)(P − P')
+            const c = shapePivot(el, cur.base);
+            if (wasSpun) {
+                const rad = cur.deg * Math.PI / 180, a = cur.sc * Math.cos(rad), b = cur.sc * Math.sin(rad);
+                const dx = cur.px - c.x, dy = cur.py - c.y;
+                next.tx += dx - (a * dx - b * dy);
+                next.ty += dy - (b * dx + a * dy);
+            }
+            next.px = c.x; next.py = c.y;
+        }
+        writeTransformState(el, next);
+    }
+    // The space a shape's transform is written in (its parent's) against the artboard's.
+    // null when they are the same, which is the usual case of a shape directly on the artboard.
+    // Inside a transformed <g> they differ, and a distance measured on the artboard has to be
+    // converted before it is added to the shape's translate.
+    function parentSpace(el) {
+        const p = el.parentNode, svg = getSvg();
+        if (!p || p === svg || typeof p.getScreenCTM !== 'function') return null;
+        const S = svgMatrices(), pm = p.getScreenCTM();
+        if (!S || !pm) return null;
+        const toUser = S.inv.multiply(pm);
+        const near = (v, w) => Math.abs(v - w) < 1e-9;
+        if (near(toUser.a, 1) && near(toUser.b, 0) && near(toUser.c, 0) && near(toUser.d, 1) && near(toUser.e, 0) && near(toUser.f, 0)) return null;
+        const det = toUser.a * toUser.d - toUser.b * toUser.c;
+        if (!det || !isFinite(det)) return null;
+        return { toUser, fromUser: toUser.inverse() };
+    }
+    // A displacement (not a point) through a matrix; null matrix = unchanged.
+    const applyDelta = (M, dx, dy) => M ? { x: M.a*dx + M.c*dy, y: M.b*dx + M.d*dy } : { x: dx, y: dy };
+    // Move a shape by a distance measured on the artboard.
+    function moveByUser(el, dux, duy) {
+        const ps = parentSpace(el), d = applyDelta(ps && ps.fromUser, dux, duy);
+        const st = getTransformState(el);
+        st.tx += d.x; st.ty += d.y;
+        writeTransformState(el, st);
+    }
+    // How the overlay must place a copy of `el`'s geometry so it lands on the shape: the
+    // parent's matrix (as a transform prefix; the shape's own transform follows it), and the
+    // factor that undoes the shape's total scale so handles and outlines keep their size.
+    function overlayPlacement(el, S) {
+        S = S || svgMatrices();
+        const p = el.parentNode, svg = getSvg();
+        let parentTf = '';
+        if (S && p && p !== svg && typeof p.getScreenCTM === 'function') {
+            const pm = p.getScreenCTM();
+            if (pm) {
+                const m = S.inv.multiply(pm), near = (v, w) => Math.abs(v - w) < 1e-9;
+                if (!(near(m.a, 1) && near(m.b, 0) && near(m.c, 0) && near(m.d, 1) && near(m.e, 0) && near(m.f, 0))) parentTf = `matrix(${m.a} ${m.b} ${m.c} ${m.d} ${m.e} ${m.f})`;
+            }
+        }
+        const em = S && el.getScreenCTM();
+        const M = em ? S.inv.multiply(em) : null;
+        const scale = M ? Math.sqrt(Math.abs(M.a * M.d - M.b * M.c)) : 1;
+        return { parentTf, vs: (scale > 1e-9 && isFinite(scale) && Math.abs(scale - 1) > 1e-6) ? 1 / scale : 1 };
+    }
+    const overlayTransform = (parentTf, el) => ((parentTf ? parentTf + ' ' : '') + (el.getAttribute('transform') || ''));
 
     // =============================================================
     //  COORDINATE CONVERSION
@@ -968,9 +1102,17 @@
         const aLast = anchorOf(aU[aU.length - 1]);
         bU[0].args[0] = aLast.x; bU[0].args[1] = aLast.y;      // force exact coincidence
         const merged = aU.concat(bU.slice(1));                // drop B's M
-        // Bake into pathA (geometry already in user space → drop its transform), remove pathB.
+        // Bake into pathA and drop its transform, remove pathB. Without its own transform
+        // pathA lives in its PARENT's space, which is the artboard's unless it sits in a
+        // transformed group: then the user-space geometry is taken into that group's space.
+        const ps = parentSpace(pathA);
+        if (ps) merged.forEach(c => {
+            const pairs = c.type === 'C' ? [[0,1],[2,3],[4,5]] : c.type === 'Q' ? [[0,1],[2,3]] : c.type === 'A' ? [[5,6]] : c.type === 'Z' ? [] : [[0,1]];
+            for (const [xi, yi] of pairs) { const q = applyMatrix(ps.fromUser, c.args[xi], c.args[yi]); c.args[xi] = q.x; c.args[yi] = q.y; }
+        });
         pathA.removeAttribute('transform');
-        pathA.setAttribute('d', serializePath(merged));
+        coordDecimalsCacheReset();                             // pathA's scale just changed
+        pathA.setAttribute('d', serializePath(merged, pathA));
         pathB.remove();
         // Enclose check: do the two remaining ends coincide?
         const mFirst = anchorOf(merged[0]);
@@ -982,7 +1124,7 @@
             merged.push({ type:'Z', args:[] });
             const fill = pathA.getAttribute('fill');
             if (!fill || fill === 'none') pathA.setAttribute('fill', '#10b981');
-            pathA.setAttribute('d', serializePath(merged));
+            pathA.setAttribute('d', serializePath(merged, pathA));
         }
         syncCanvasDataUI(); refreshSnapTargets();
         selectElement(pathA);
@@ -2102,14 +2244,17 @@
 
         // Per-element dashed outlines (so each selected shape keeps its real stroke visible)
         const frag = document.createDocumentFragment();
+        const S = svgMatrices();
         selection.forEach(el => {
             const o = buildOutlineShape(el);
             if (!o) return;
             const g = createNS('g');
-            const tf = el.getAttribute('transform'); if (tf) g.setAttribute('transform', tf);
+            const place = overlayPlacement(el, S);
+            const tf = overlayTransform(place.parentTf, el); if (tf) g.setAttribute('transform', tf);
+            if (place.vs !== 1) g.style.setProperty('--vk', place.vs / zoomLevel);
             g.appendChild(o);
             frag.appendChild(g);
-            multiOutlines.push({ el, g });
+            multiOutlines.push({ el, g, parentTf: place.parentTf, vs: place.vs });
         });
         handlesOverlay.appendChild(frag);
 
@@ -2128,7 +2273,7 @@
     // and the frame along instead of rebuilding every one of them on each mouse step.
     function shiftMultiSelection(dx, dy) {
         if (!multiFrame || !multiOutlines.length) { drawMultiSelection(); return; }
-        for (const o of multiOutlines) o.g.setAttribute('transform', o.el.getAttribute('transform') || '');
+        for (const o of multiOutlines) o.g.setAttribute('transform', overlayTransform(o.parentTf, o.el));
         multiFrame.el.setAttribute('x', multiFrame.x + dx); multiFrame.el.setAttribute('y', multiFrame.y + dy);
     }
 
@@ -2215,15 +2360,13 @@
         showToast(`${hits.length} layer${hits.length > 1 ? 's' : ''} selected`);
     }
 
+    // Arrow keys move by `amt` units on the artboard (whatever space the shape itself lives in).
+    function nudgeDelta(key, amt) {
+        return { x: key === 'ArrowLeft' ? -amt : key === 'ArrowRight' ? amt : 0, y: key === 'ArrowUp' ? -amt : key === 'ArrowDown' ? amt : 0 };
+    }
     function nudgeSelection(key, amt) {
-        selection.forEach(el => {
-            const s = getTransformState(el);
-            if (key === 'ArrowLeft')  s.tx -= amt;
-            if (key === 'ArrowRight') s.tx += amt;
-            if (key === 'ArrowUp')    s.ty -= amt;
-            if (key === 'ArrowDown')  s.ty += amt;
-            setTransformState(el, s);
-        });
+        const d = nudgeDelta(key, amt);
+        selection.forEach(el => moveByUser(el, d.x, d.y));
         drawMultiSelection(); syncCanvasDataUI();
     }
 
@@ -2240,9 +2383,7 @@
         els.forEach(el => el.setAttribute('vector-effect', 'non-scaling-stroke'));
 
         if (els.length === 1) {
-            const s = getTransformState(els[0]);
-            s.sc = clampScale(s.sc * factor);
-            setTransformState(els[0], s);
+            setTransformState(els[0], { sc: clampScale(getTransformState(els[0]).sc * factor) });
         } else {
             // group center in svg-user space (union of the rendered boxes)
             let l = Infinity, t = Infinity, r = -Infinity, b = -Infinity;
@@ -2254,13 +2395,12 @@
             });
             const Gx = (l + r) / 2, Gy = (t + b) / 2;
             els.forEach(el => {
-                const s = getTransformState(el);
-                const bb = el.getBBox(); const cx = bb.x + bb.width/2, cy = bb.y + bb.height/2;
-                const rcx = cx + s.tx, rcy = cy + s.ty;                 // current rendered center
-                const nrcx = Gx + factor * (rcx - Gx), nrcy = Gy + factor * (rcy - Gy);
-                s.sc = clampScale(s.sc * factor);
-                s.tx = nrcx - cx; s.ty = nrcy - cy;
-                setTransformState(el, s);
+                // Scale the shape about its own centre (which stays put), then carry that
+                // centre away from / towards the group's centre by the same factor.
+                setTransformState(el, { sc: clampScale(getTransformState(el).sc * factor) });
+                let bb; try { bb = el.getBBox(); } catch (_) { return; }
+                const c = localToSvgUser(el, bb.x + bb.width/2, bb.y + bb.height/2);
+                moveByUser(el, (factor - 1) * (c.x - Gx), (factor - 1) * (c.y - Gy));
             });
         }
 
@@ -2449,8 +2589,11 @@
         // Handles carry data-kind/data-idx so a single delegated listener on the overlay
         // dispatches mousedown — far cheaper than a listener per element.
         const g = createNS('g');
-        const tf = selectedPath.getAttribute('transform');
+        const place = overlayPlacement(selectedPath);
+        overlayParentTf = place.parentTf; overlayVs = place.vs;
+        const tf = overlayTransform(overlayParentTf, selectedPath);
         if (tf) g.setAttribute('transform', tf);
+        if (overlayVs !== 1) g.style.setProperty('--vk', overlayVs / zoomLevel);   // also undo the shape's own scale (see vs.css)
         overlayGroup = g;
         handleCull = (activeHandles.length + activeControls.length > HANDLE_CULL_MIN) ? handleViewRect(1) : null;
         const cull = handleCull;
@@ -2464,7 +2607,7 @@
         // to stay a constant few pixels on screen. The stylesheet does that from --vk, so a
         // zoom step restyles the handles instead of rebuilding them; the r attribute written
         // here is only the fallback for engines without CSS geometry properties.
-        const k = 1 / zoomLevel;
+        const k = overlayVs / zoomLevel;
 
         // Node mode: control-point connector lines + control handles
         if (currentMode === 'node' && selectedPath.tagName === 'path') {
@@ -2540,7 +2683,7 @@
         }
         for (let i = 0; i < activeArcHandles.length; i++) {
             const ah = activeArcHandles[i], el = arcDoms[i];
-            if (el) { const s = 4 / zoomLevel; put(el, 'x', ah.x - s); put(el, 'y', ah.y - s); put(el, 'transform', `rotate(45 ${ah.x} ${ah.y})`); }
+            if (el) { const s = 4 * overlayVs / zoomLevel; put(el, 'x', ah.x - s); put(el, 'y', ah.y - s); put(el, 'transform', `rotate(45 ${ah.x} ${ah.y})`); }
         }
         for (const rec of lineRecs) {
             const a = activeHandles[rec.aIdx], c = activeCommands[rec.cmdIdx];
@@ -2557,9 +2700,9 @@
         const idx = (selectedHandle && selectedHandle.kind === 'anchor') ? selectedHandle.index : -1;
         const next = idx >= 0 ? (anchorDoms[idx] || null) : null;
         if (selectedAnchorDom && selectedAnchorDom !== next) {
-            selectedAnchorDom.classList.remove('selected-node'); selectedAnchorDom.setAttribute('r', 4 / zoomLevel);
+            selectedAnchorDom.classList.remove('selected-node'); selectedAnchorDom.setAttribute('r', 4 * overlayVs / zoomLevel);
         }
-        if (next) { next.classList.add('selected-node'); next.setAttribute('r', 5 / zoomLevel); }
+        if (next) { next.classList.add('selected-node'); next.setAttribute('r', 5 * overlayVs / zoomLevel); }
         selectedAnchorDom = next;
     }
 
@@ -3612,7 +3755,10 @@
             const u = clientToSvgUser(e.clientX, e.clientY);
             let dx = u.x - groupDragStart.ux, dy = u.y - groupDragStart.uy;
             if (document.getElementById('snap-toggle').checked) { dx = Math.round(dx/10)*10; dy = Math.round(dy/10)*10; }
-            groupDragStart.items.forEach(it => setTransformState(it.el, { tx: it.tx + dx, ty: it.ty + dy, deg: it.deg, sc: it.sc }));
+            groupDragStart.items.forEach(it => {
+                const d = applyDelta(it.fromUser, dx, dy);       // the same distance, in each shape's own parent space
+                writeTransformState(it.el, Object.assign({}, it.st, { tx: it.st.tx + d.x, ty: it.st.ty + d.y }));
+            });
             shiftMultiSelection(dx, dy);
             liveDragSnap(dx, dy);
             return;
@@ -3623,14 +3769,17 @@
         if (dragMode === 'shape') {
             dragSnapMembers([selectedPath]);    // before anything moves
             const u = clientToSvgUser(e.clientX, e.clientY);
-            let tx = shapeDragStart.tx + (u.x - shapeDragStart.ux);
-            let ty = shapeDragStart.ty + (u.y - shapeDragStart.uy);
+            const start = shapeDragStart.st;
+            // The pointer's travel on the artboard, in the space the shape's translate is written in.
+            const d = applyDelta(shapeDragStart.fromUser, u.x - shapeDragStart.ux, u.y - shapeDragStart.uy);
+            let tx = start.tx + d.x, ty = start.ty + d.y;
             if (document.getElementById('snap-toggle').checked) { tx = Math.round(tx/10)*10; ty = Math.round(ty/10)*10; }
-            setTransformState(selectedPath, { tx, ty, deg: shapeDragStart.deg });
+            writeTransformState(selectedPath, Object.assign({}, start, { tx, ty }));
             // Handles' local coords don't change during a translate — only the group transform.
-            if (overlayGroup) overlayGroup.setAttribute('transform', selectedPath.getAttribute('transform') || '');
+            if (overlayGroup) overlayGroup.setAttribute('transform', overlayTransform(overlayParentTf, selectedPath));
             else drawHandles();
-            liveDragSnap(tx - shapeDragStart.tx, ty - shapeDragStart.ty);   // after the handle refresh so it survives
+            const moved = applyDelta(shapeDragStart.toUser, tx - start.tx, ty - start.ty);   // what was applied, back on the artboard
+            liveDragSnap(moved.x, moved.y);   // after the handle refresh so it survives
             // syncLiveCode() is deferred to drag end (see handleDragEnd)
         } else if (dragMode === 'anchor') {
             moveAnchor(dragIndex, clientToLocal(selectedPath, e.clientX, e.clientY));
@@ -3681,7 +3830,7 @@
                 const pair = dragSnap && findDragSnapPair(dragSnap.nodes, dragSnap.dx, dragSnap.dy, dragSnap.exclude);
                 if (pair) {
                     const dx = pair.target.ux - pair.el.ux, dy = pair.target.uy - pair.el.uy;
-                    selection.forEach(el => { const st = getTransformState(el); setTransformState(el, { tx: st.tx + dx, ty: st.ty + dy }); });
+                    selection.forEach(el => moveByUser(el, dx, dy));
                     drawMultiSelection();
                 }
             }
@@ -3708,8 +3857,7 @@
                 const pair = dragSnap && findDragSnapPair(dragSnap.nodes, dragSnap.dx, dragSnap.dy, dragSnap.exclude);
                 if (pair) {
                     // Translate so the paired nodes coincide.
-                    const st = getTransformState(selectedPath);
-                    setTransformState(selectedPath, { tx: st.tx + (pair.target.ux - pair.el.ux), ty: st.ty + (pair.target.uy - pair.el.uy) });
+                    moveByUser(selectedPath, pair.target.ux - pair.el.ux, pair.target.uy - pair.el.uy);
                     // Open-end→open-end (paths) → merge (bakes the transform); else align only.
                     if (selectedPath.tagName === 'path' && pair.el.openEnd &&
                         pair.target.el && pair.target.el.tagName === 'path' && pair.target.openEnd) {
@@ -3797,6 +3945,8 @@
         if (zoomLevel !== overlayZoom) {
             overlayZoom = zoomLevel;
             handlesOverlay.style.setProperty('--vk', 1 / zoomLevel);
+            if (overlayGroup && overlayVs !== 1) overlayGroup.style.setProperty('--vk', overlayVs / zoomLevel);
+            for (const o of multiOutlines) if (o.vs !== 1) o.g.style.setProperty('--vk', o.vs / zoomLevel);
             if (selectedPath && !dragMode && arcDoms.length) drawHandles();
         }
         // Layout is read once per frame, not once per wheel event (several can arrive in a frame,
@@ -3881,7 +4031,7 @@
             // If this shape is part of a multi-selection, drag the WHOLE group together
             if (selection.length > 1 && selection.includes(el)) {
                 const u = clientToSvgUser(e.clientX, e.clientY);
-                groupDragStart = { ux: u.x, uy: u.y, items: selection.map(s => { const t = getTransformState(s); return { el: s, tx: t.tx, ty: t.ty, deg: t.deg, sc: t.sc }; }) };
+                groupDragStart = { ux: u.x, uy: u.y, items: selection.map(s => { const ps = parentSpace(s); return { el: s, st: getTransformState(s), fromUser: ps && ps.fromUser }; }) };
                 dragMode = 'group';
                 armDrag(e);
                 refreshSnapTargets();          // targets reflect geometry before the group moves
@@ -3900,8 +4050,8 @@
                 drawHandles();
             }
             const u = clientToSvgUser(e.clientX, e.clientY);
-            const { tx, ty, deg } = getTransformState(selectedPath);
-            shapeDragStart = { ux: u.x, uy: u.y, tx, ty, deg };
+            const ps = parentSpace(selectedPath);
+            shapeDragStart = { ux: u.x, uy: u.y, st: getTransformState(selectedPath), fromUser: ps && ps.fromUser, toUser: ps && ps.toUser };
             dragMode = 'shape';
             armDrag(e);
             refreshSnapTargets();              // targets reflect geometry before the element moves
@@ -4176,8 +4326,7 @@
         propRotate.addEventListener('input', (e) => {
             if (!selectedPath) return; HistoryManager.beginLive();
             const deg = parseFloat(e.target.value); rotateVal.innerText = `${Math.round(deg)}°`;
-            const s = getTransformState(selectedPath);
-            setTransformState(selectedPath, { tx: s.tx, ty: s.ty, deg });
+            setTransformState(selectedPath, { deg });
             drawHandles(); syncLiveCode();
         });
 
@@ -4196,10 +4345,11 @@
         const clone = selectedPath.cloneNode(true);
         unmarkSelected(clone);
         clone.id = (selectedPath.id.split('-')[0] || 'layer') + '-' + generateId().split('-')[1];
-        // offset via transform so geometry stays intact
-        const s = getTransformState(selectedPath);
-        setTransformState(clone, { tx: s.tx + 15, ty: s.ty + 15, deg: s.deg });
-        getSvg().appendChild(clone);
+        // The copy goes next to the original (same group, so the same surrounding transforms)
+        // and keeps its rotation, scale, pivot and base transform; it is only moved, by 15
+        // units on the artboard, so the geometry stays intact.
+        (selectedPath.parentNode || getSvg()).appendChild(clone);
+        moveByUser(clone, 15, 15);
         syncCanvasDataUI();
         selectElement(clone);
         showToast('Element duplicated');
@@ -4207,12 +4357,8 @@
 
     function nudgeSelectedElement(key, amt) {
         if (!selectedPath) return;
-        const s = getTransformState(selectedPath);
-        if (key === 'ArrowLeft')  s.tx -= amt;
-        if (key === 'ArrowRight') s.tx += amt;
-        if (key === 'ArrowUp')    s.ty -= amt;
-        if (key === 'ArrowDown')  s.ty += amt;
-        setTransformState(selectedPath, s);
+        const d = nudgeDelta(key, amt);
+        moveByUser(selectedPath, d.x, d.y);
         drawHandles(); syncLiveCode(); syncCanvasDataUI();
     }
 
