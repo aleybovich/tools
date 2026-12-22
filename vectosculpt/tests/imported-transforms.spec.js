@@ -315,3 +315,79 @@ test('welding two paths inside a transformed group leaves the result where they 
   nums.forEach((n, i) => expect(Math.abs(n - want[i])).toBeLessThan(0.6));
   await expect(paths.first()).not.toHaveAttribute('transform', /.*/);
 });
+
+// ---------------------------------------------------------------------------
+// The Rotate slider and a rotation the shape came with
+// ---------------------------------------------------------------------------
+
+const TURNED = [
+  ['rotate(30 400 400)', 30],
+  ['matrix(0 1 -1 0 300 20)', 90],             // a quarter turn written as a matrix
+  ['translate(20 30) rotate(-45)', 315],
+  ['scale(-1 -1) translate(-300 -300)', 180],  // flipped both ways = half a turn
+  ['translate(40 40) scale(2 1)', 0],          // no turn in it at all
+  ['rotate(22.5)', 23],                        // shown to the nearest whole degree
+  ['matrix(1 0.0002 -0.0002 1 0 0)', 0],       // rounding noise in a matrix is not a turn
+];
+for (const [transform, shown] of TURNED) {
+  test(`the Rotate slider shows the turn of a shape imported with ${transform}`, async ({ page }) => {
+    await H.importSvg(page, H.svgDoc(`<rect id="r" x="60" y="80" width="70" height="90" fill="#22c55e" transform="${transform}"/>`));
+    await H.selectMode(page);
+    const b = await box(page.locator('#r'));
+    await page.mouse.click(b.cx, b.cy);
+    await expect(page.locator('#prop-rotate')).toHaveValue(String(shown));
+    await expect(page.locator('#rotate-val')).toHaveText(`${shown}°`);
+  });
+}
+
+test('the Rotate slider turns an imported, already rotated shape to the angle it shows', async ({ page }) => {
+  // 30° about the bar's own centre (260,240), written as a matrix so it is kept as it came.
+  const CAME_WITH = 'matrix(0.8660254 0.5 -0.5 0.8660254 154.8334 -97.8461)';
+  await H.importSvg(page, H.svgDoc(`<rect id="r" x="200" y="220" width="120" height="40" fill="#22c55e" transform="${CAME_WITH}"/>`));
+  await H.selectMode(page);
+  const rect = page.locator('#r');
+  const b0 = await box(rect);
+  await page.mouse.click(b0.cx, b0.cy);
+  await expect(page.locator('#prop-rotate')).toHaveValue('30');
+
+  // 90° on the slider = upright on screen: the 120×40 bar now stands 40 wide and 120 tall.
+  await setRotation(page, 90);
+  await expect(page.locator('#rotate-val')).toHaveText('90°');
+  const k = await pxPerUnit(page);
+  const b1 = await box(rect);
+  expect(Math.abs(b1.w - 40 * k)).toBeLessThan(1.5);
+  expect(Math.abs(b1.h - 120 * k)).toBeLessThan(1.5);
+  expect(Math.abs(b1.cx - b0.cx)).toBeLessThan(1.5);       // turned in place
+  expect(Math.abs(b1.cy - b0.cy)).toBeLessThan(1.5);
+  expect((await rect.getAttribute('transform')).endsWith(CAME_WITH)).toBe(true);   // what it came with is kept
+
+  // Back to 0° = lying flat, even though it arrived turned by 30°.
+  await setRotation(page, 0);
+  const b2 = await box(rect);
+  expect(Math.abs(b2.w - 120 * k)).toBeLessThan(1.5);
+  expect(Math.abs(b2.h - 40 * k)).toBeLessThan(1.5);
+
+  // The slider reads the same after the shape is selected again.
+  await setRotation(page, 120);
+  await page.keyboard.press('Escape');
+  const b3 = await box(rect);
+  await page.mouse.click(b3.cx, b3.cy);
+  await expect(page.locator('#prop-rotate')).toHaveValue('120');
+  await expect(page.locator('#rotate-val')).toHaveText('120°');
+});
+
+test('stepping the Rotate slider away and back returns an imported shape to exactly how it came', async ({ page }) => {
+  await H.importSvg(page, H.svgDoc('<rect id="r" x="200" y="120" width="120" height="40" fill="#22c55e" transform="rotate(22.5)"/>'));
+  await H.selectMode(page);
+  const rect = page.locator('#r');
+  const b0 = await box(rect);
+  await page.mouse.click(b0.cx, b0.cy);
+  await expect(page.locator('#prop-rotate')).toHaveValue('23');
+  await setRotation(page, 24);                    // one step: exactly one degree
+  await expect(rect).toHaveAttribute('transform', /rotate\(1\).*rotate\(22\.5\)$/);
+  await setRotation(page, 23);
+  await expect(rect).toHaveAttribute('transform', 'rotate(22.5)');
+  const b1 = await box(rect);
+  expect(Math.abs(b1.cx - b0.cx)).toBeLessThan(0.5);
+  expect(Math.abs(b1.cy - b0.cy)).toBeLessThan(0.5);
+});

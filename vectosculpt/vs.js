@@ -17,7 +17,9 @@
     // ---------- Global state ----------
     let zoomLevel = 1.0;
     let selectedPath = null;
-    let documentDirty = false;             // true once the drawing has been edited since load/new
+    let documentDirty = false;             // true while the drawing has edits that are not in Saved Images yet
+    let dirtySeq = 0;                      // counts edits, so a save can tell whether it wrote the latest one
+    function markDirty() { documentDirty = true; dirtySeq++; }
     let currentMode = 'select';           // select | node | draw-path | draw-rect | draw-circle
     let panX = 0, panY = 0, dragStartX = 0, dragStartY = 0;
     // Viewport pan is triggered by Ctrl/Cmd + left-drag, or a middle-mouse drag
@@ -617,6 +619,29 @@
             baseMatrixCache.set(base, m);
         }
         return m;
+    }
+    // The Rotate slider shows how far the shape is turned as drawn: the editor's own rotation
+    // plus whatever turn the shape came with in its base transform (the direction its x axis
+    // points; 0 for a base that only moves, scales or skews along x).
+    function baseAngle(base) {
+        const B = baseMatrix(base);
+        if (!B) return 0;
+        const a = roundTo(Math.atan2(B.b, B.a) * 180 / Math.PI, 2);
+        return ((a % 360) + 360) % 360;
+    }
+    // The slider moves in whole degrees, so the base's turn is counted to the nearest degree:
+    // the value a shape first shows is then exactly the state it came in (editor rotation 0),
+    // and stepping away and back returns to it. (Counting 22.5° exactly would leave no slider
+    // position for "as imported".) The label can be up to half a degree off the true angle.
+    function shownBaseAngle(base) { return Math.round(baseAngle(base)) % 360; }
+    function shownRotation(st) {
+        const b = shownBaseAngle(st.base);
+        return b ? (((st.deg + b) % 360) + 360) % 360 : st.deg;
+    }
+    // The editor rotation that makes the shape show `shown` degrees on the slider.
+    function rotationFromShown(shown, base) {
+        const deg = shown - shownBaseAngle(base);
+        return deg < 0 ? deg + 360 : deg;
     }
     function getTransformState(el) {
         const st = parseTransform(el.getAttribute('transform'));
@@ -1264,7 +1289,7 @@
             if (this.liveOpen) this.commitLive();     // a slider/picker edit still open comes first
             this.pushUndo(this.snap());
             this.clearRedo();
-            documentDirty = true;
+            markDirty();
             this.updateButtons();
             AutoSave.scheduleSave();
         },
@@ -1281,7 +1306,7 @@
             if (!this.lazy && this.pending != null && !this.same(this.pending, this.snap())) {
                 this.pushUndo(this.pending);
                 this.clearRedo();
-                documentDirty = true;
+                markDirty();
                 this.updateButtons();
                 AutoSave.scheduleSave();
             }
@@ -1293,7 +1318,7 @@
             if (!this.undo.length) return;
             this.hold(this.redo, this.snap());
             this.restore(this.release(this.undo.pop()));
-            documentDirty = true;
+            markDirty();
             showToast('Action undone');
             AutoSave.scheduleSave();
         },
@@ -1303,13 +1328,14 @@
             if (!this.redo.length) return;
             this.hold(this.undo, this.snap());
             this.restore(this.release(this.redo.pop()));
-            documentDirty = true;
+            markDirty();
             showToast('Action redone');
             AutoSave.scheduleSave();
         },
         restore(data) {
             const svg = getSvg(); if (!svg || !data) return;
             const keepId = selectedPath ? selectedPath.id : null;
+            const keepMany = selection.length > 1 ? selection.map(el => el.id) : null;
             const wasCanvas = canvasSelected;
             svg.innerHTML = data.c.join('');
             if (data.vb) { svg.setAttribute('viewBox', data.vb); handlesOverlay.setAttribute('viewBox', data.vb); }
@@ -1323,7 +1349,10 @@
             hideMultiPanel();
             syncCanvasDataUI();
             const again = keepId ? findSvgElementById(keepId) : null;
-            if (again) selectElement(again);
+            // The shapes of a multi-selection that exist in the restored drawing stay selected.
+            const many = keepMany ? keepMany.map(findSvgElementById).filter(Boolean) : [];
+            if (again) { selectElement(again); if (again.style.display === 'none') clearHandlesOverlay(); }
+            else if (many.length) selectMultiple(many);
             else if (wasCanvas) { selectCanvas(); }
             else { selectionPlaceholder.classList.remove('hidden'); propertiesCard.classList.add('hidden'); }
             this.updateButtons();
@@ -1400,6 +1429,7 @@
             if (!svg.querySelector('path, polygon, polyline, rect, circle, ellipse, line')) return false;
             try {
                 const db = await this.ensureDb();
+                const seq = dirtySeq;      // the edit this save is about to write
                 const svgString = withoutSelectionMarks(() => new XMLSerializer().serializeToString(svg));
                 const record = {
                     id: this.sessionId,
@@ -1414,6 +1444,9 @@
                     tx.objectStore(this.STORE).put(record);
                 });
                 this._failed = false;
+                // Everything up to `seq` is now in Saved Images: nothing unsaved, unless the
+                // drawing was edited again while the write was in flight.
+                if (dirtySeq === seq) documentDirty = false;
                 this._showIndicator(true);
                 return true;
             } catch (err) {
@@ -1481,6 +1514,9 @@
                 const tx = db.transaction(this.STORE, 'readwrite');
                 tx.objectStore(this.STORE).delete(id);
             } catch (_) {}
+            // The drawing on screen just lost its saved copy: it is unsaved again until its next
+            // edit writes a new one (it is not re-saved here, which would undo the delete).
+            if (id === this.sessionId && getSvg()) markDirty();
         },
 
         async deleteCurrentSession() {
@@ -1527,6 +1563,7 @@
     // is always in Saved Images, so there is nothing to ask — but its debounced autosave
     // must be written first, while the session still points at it.
     async function openDocument(rawSvgString, resumeSessionId) {
+        HistoryManager.commitLive();          // an edit still open in a field (a drop does not close it) is saved too
         await AutoSave.flush();
         if (resumeSessionId) {                // read the entry fresh: the flush may have just rewritten it
             const entry = await AutoSave.get(resumeSessionId);
@@ -1542,6 +1579,7 @@
 
         AutoSave.cancelPending();             // a save still queued belongs to the previous session
         selectedPath = null; selectedHandle = null; canvasSelected = false; selection = [];
+        drawingPoints = []; penAttach = null; lineStartSnap = null;   // so does a path being drawn
         hideCanvasPanel(); hideMultiPanel();
         selectionPlaceholder.classList.remove('hidden');
         propertiesCard.classList.add('hidden');
@@ -1662,6 +1700,9 @@
             mainSvg = getSvg();
             handlesOverlay.setAttribute('viewBox', '0 0 500 500');
             landingSplash.classList.add('hidden');
+            // Reached without New Image (a starter shape clicked on the splash): the drawing
+            // still needs a session, or nothing of it would ever be saved.
+            if (!AutoSave.sessionId) AutoSave.newSession();
         }
         return mainSvg;
     }
@@ -1670,6 +1711,7 @@
     function newBlankImage() {
         svgSandbox.innerHTML = '';
         selectedPath = null; selectedHandle = null; canvasSelected = false; selection = [];
+        drawingPoints = []; penAttach = null; lineStartSnap = null;   // a path being drawn went with the old drawing
         hideCanvasPanel(); hideMultiPanel();
         selectionPlaceholder.classList.remove('hidden');
         propertiesCard.classList.add('hidden');
@@ -1715,6 +1757,7 @@
         });
     }
     async function newImageKeepCurrent() {
+        HistoryManager.commitLive();
         AutoSave.cancelPending();
         await AutoSave._doSave();     // flush the latest of the current session so it's preserved
         newBlankImage();             // starts a fresh session, leaving the old one saved
@@ -1934,6 +1977,7 @@
 
     function toggleElementVisibility(el, btn) {
         if (!el) return;
+        HistoryManager.record();   // visibility is part of the drawing (it is exported and saved)
         const icon = btn.querySelector('i');
         if (el.style.display === 'none') { el.style.display=''; icon.className='fa-regular fa-eye text-[11px]'; showToast('Element visible'); }
         else { el.style.display='none'; icon.className='fa-regular fa-eye-slash text-[11px] text-zinc-600'; showToast('Element hidden'); if (selectedPath===el) clearHandlesOverlay(); }
@@ -2040,7 +2084,7 @@
         propStrokeDash.value = el.getAttribute('stroke-dasharray') || '';
         propOpacity.value = parseFloat(el.getAttribute('opacity') || '1');
 
-        const { deg } = getTransformState(el);
+        const deg = shownRotation(getTransformState(el));
         propRotate.value = deg; rotateVal.innerText = `${Math.round(deg)}°`;
 
         syncLiveCode();
@@ -4244,9 +4288,13 @@
         window.addEventListener('mousemove', handleGlobalMove);
         window.addEventListener('mouseup', handleDragEnd);
 
-        // Warn before leaving if there are unsaved edits
+        // Warn before leaving while edits are not in Saved Images yet (a save is still queued or
+        // in flight, or it failed). Once the autosave has written them there is nothing to lose.
         window.addEventListener('beforeunload', (e) => {
-            if (documentDirty) { e.preventDefault(); e.returnValue = ''; }
+            // An edit still open in a properties field (typed, not yet confirmed) counts: closing
+            // it marks the drawing edited and queues its save. So does a path being drawn.
+            HistoryManager.commitLive();
+            if (documentDirty || drawingPoints.length) { e.preventDefault(); e.returnValue = ''; }
         });
 
         // Zoom controls
@@ -4330,8 +4378,8 @@
         propRotate.addEventListener('change', () => HistoryManager.commitLive());
         propRotate.addEventListener('input', (e) => {
             if (!selectedPath) return; HistoryManager.beginLive();
-            const deg = parseFloat(e.target.value); rotateVal.innerText = `${Math.round(deg)}°`;
-            setTransformState(selectedPath, { deg });
+            const shown = parseFloat(e.target.value); rotateVal.innerText = `${Math.round(shown)}°`;
+            setTransformState(selectedPath, { deg: rotationFromShown(shown, getTransformState(selectedPath).base) });
             drawHandles(); syncLiveCode();
         });
 

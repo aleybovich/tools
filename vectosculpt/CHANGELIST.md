@@ -1,5 +1,30 @@
 # Changelog
 
+## v2.2.7
+
+### Fixes
+
+- **Undo keeps your group selected.** After moving several shapes together,
+  undo (or redo) put them back but dropped the selection, so you had to select
+  them all again. The group now stays selected.
+- **Hiding a layer is remembered.** Hiding a layer with the eye icon was
+  forgotten when the image was reopened from Saved Images unless something else
+  was edited afterwards. It is now saved like any other change, and can be
+  undone.
+- **No more "unsaved changes" warning when everything is saved.** After the
+  first edit, closing or reloading the tab always asked whether to leave, even
+  with the drawing safely in Saved Images. It now asks only while a change has
+  not been saved yet.
+- **Drawings started from a starter shape are saved.** Clicking a starter
+  shape on the welcome screen, without New Image first, made a drawing that
+  never reached Saved Images. It is now saved like any other.
+- **Half-typed values survive opening another file.** A dash pattern or
+  stroke width still being typed into the properties panel was lost if you then
+  dropped another SVG onto the page. It is now kept with the drawing you left.
+- **The Rotate slider shows a shape's real angle.** A shape that arrived
+  already rotated showed 0°. The slider now shows how far it is actually
+  turned, and setting it to 0° lays the shape flat.
+
 ## v2.2.6
 
 ### Improvements
