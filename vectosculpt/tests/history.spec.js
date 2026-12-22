@@ -195,3 +195,56 @@ test('undo and redo across mixed edits bring back the exact drawing each time', 
   await undo(); await undo();
   expect(await snap()).toBe(e0);
 });
+
+test('undo and redo of a group move keep the group selected', async ({ page }) => {
+  const a = await H.drawRect(page, 100, 100, 160, 160);
+  const b = await H.drawRect(page, 220, 100, 280, 160);
+  await H.marquee(page, 60, 60, 320, 200);
+  const selected = page.locator('#svg-sandbox .canvas-selected');
+  const outlines = page.locator('#handles-overlay .selection-outline');
+  await expect(selected).toHaveCount(2);
+  await expect(page.locator('#multi-props')).toBeVisible();
+
+  // Drag the group by one of its shapes.
+  const from = await H.userToClient(page, 130, 130), to = await H.userToClient(page, 190, 250);
+  await page.mouse.move(from.x, from.y);
+  await page.mouse.down();
+  await page.mouse.move((from.x + to.x) / 2, (from.y + to.y) / 2, { steps: 4 });
+  await page.mouse.move(to.x, to.y, { steps: 4 });
+  await page.mouse.up();
+  await expect(a).toHaveAttribute('transform', /translate\(/);
+  await expect(b).toHaveAttribute('transform', /translate\(/);
+
+  await page.keyboard.press(`${MOD}+KeyZ`);
+  await expect(a).not.toHaveAttribute('transform', /translate\(/);
+  await expect(b).not.toHaveAttribute('transform', /translate\(/);
+  // Both shapes are still the selection: marked, outlined, and the group panel is showing.
+  await expect(selected).toHaveCount(2);
+  await expect(outlines).toHaveCount(2);
+  await expect(page.locator('#multi-props')).toBeVisible();
+  await expect(page.locator('#multi-count')).toHaveText('2 layers selected');
+
+  await page.keyboard.press(`${MOD}+Shift+KeyZ`);
+  await expect(a).toHaveAttribute('transform', /translate\(/);
+  await expect(selected).toHaveCount(2);
+  await expect(outlines).toHaveCount(2);
+  await expect(page.locator('#multi-props')).toBeVisible();
+
+  // The restored selection is live: an arrow key moves both shapes.
+  const before = await b.getAttribute('transform');
+  await page.keyboard.press('Shift+ArrowRight');
+  await expect(b).not.toHaveAttribute('transform', before);
+});
+
+test('undoing the creation of a selected shape keeps the rest of the group selected', async ({ page }) => {
+  await H.drawRect(page, 100, 100, 160, 160);
+  await H.drawRect(page, 220, 100, 280, 160);
+  await H.drawRect(page, 340, 100, 400, 160);      // the third rect is the last undo step
+  await H.marquee(page, 60, 60, 440, 200);
+  await expect(page.locator('#svg-sandbox .canvas-selected')).toHaveCount(3);
+  await page.keyboard.press(`${MOD}+KeyZ`);
+  await expect(H.shapesOf(page, 'rect')).toHaveCount(2);
+  await expect(page.locator('#svg-sandbox .canvas-selected')).toHaveCount(2);
+  await expect(page.locator('#handles-overlay .selection-outline')).toHaveCount(2);
+  await expect(page.locator('#multi-count')).toHaveText('2 layers selected');
+});
