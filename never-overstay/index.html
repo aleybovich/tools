@@ -193,7 +193,7 @@ const P=d=>{const t=new Date(d*D);return{y:t.getUTCFullYear(),m:t.getUTCMonth(),
 const iso=d=>new Date(d*D).toISOString().slice(0,10);
 const now=new Date(),today=day(now.getFullYear(),now.getMonth(),now.getDate());
 const LO=day(1950,0,1),HI=day(2150,0,1);
-const MAXN=730,MAXT=20,MAXL=730,CAP=1095,MAXS=12;
+const MAXN=730,MAXT=20,MAXL=730,CAP=1095,MAXS=12,MAXSPAN=2e4,MIN=LO-MAXSPAN;
 const clamp=(v,a,b)=>Math.min(b,Math.max(a,v));
 const num=(v,u)=>`${v} ${u}${v===1?'':'s'}`;
 const md=d=>{const p=P(d);return M[p.m].slice(0,3)+' '+p.d};
@@ -262,7 +262,7 @@ function Stay(o){
     }
     arrange(self);
   }
-  const tidyLater=()=>{clearTimeout(tt);tt=setTimeout(()=>{if(!drag)tidy('slide')},700)};
+  const tidyLater=(how='slide')=>{clearTimeout(tt);tt=setTimeout(()=>{if(!drag)tidy(how)},700)};
 
   function zoom(){
     cancelAnimationFrame(zraf);
@@ -300,7 +300,7 @@ function Stay(o){
     for(const v of trips){
       const x=X(v.a),x2=X(v.b+1);if(x2<-9||x>w+9)continue;
       cx.strokeStyle='#16181d';cx.lineWidth=v===hot?3:1.5;cx.strokeRect(x+1,t+2,Math.max(1,x2-x-2),b-t-4);
-      cx.fillStyle='#16181d';for(const g of [x+1,x2-1]){cx.beginPath();cx.roundRect(g-3.5,(t+b)/2-16,7,32,3.5);cx.fill()}
+      cx.fillStyle='#16181d';for(const g of [x+1,x2-1]){cx.beginPath();cx.arc(g,mid-12.5,3.5,Math.PI,2*Math.PI);cx.arc(g,mid+12.5,3.5,0,Math.PI);cx.fill()}
     }
     cx.globalAlpha=.42;cx.fillStyle=bg;if(L>0)cx.fillRect(0,t,L,b-t);if(R<w)cx.fillRect(R,t,w-R,b-t);cx.globalAlpha=1;
     cx.fillStyle='#16181d';cx.textBaseline='alphabetic';
@@ -395,7 +395,7 @@ function Stay(o){
     const step=t=>{const k=clamp((t-t0)/ms,0,1);pos=k===1?to:from+(to-from)*(1-(1-k)**3);follow();render();if(k<1)raf=requestAnimationFrame(step);else done?.()};
     raf=requestAnimationFrame(step);
   }
-  function setN(v){v=clamp(Math.round(v),1,MAXN);if(!v)return;if(v!==n){n=v;if(!both())hold=n;settle()}q('.n').value=n;refresh()}
+  function setN(v){v=clamp(Math.round(v),1,MAXN);if(!v)return;if(v!==n){n=v;if(!both())hold=n;settle()}q('.n').value=n;refresh();tidyLater('trip')}
   function setTrip(t,a,b,side='R'){if(a===t.a&&b===t.b)return;t.a=a;t.b=b;settle(side);refresh()}
   function move(t,a){const l=t.b-t.a;a=clamp(Math.round(a),LO,HI-l);setTrip(t,a,a+l)}
   // Move one end by hand, if it is not locked. With the other end locked only this one moves and the days change.
@@ -422,7 +422,7 @@ function Stay(o){
     let best=null,score=out+4;
     const offer=(v,s)=>{if(s<score){score=s;best=v}};
     for(const[k,bx]of[['L',at(pos)-3],['R',at(pos+len)+3]]){const s=Math.abs(x-bx);offer({k},s<=(Math.abs(e.clientY-cv.getBoundingClientRect().top-94)<=20?18:9)?s/20-2:s)}
-    for(const t of trips.toReversed()){
+    for(const t of trips.slice().reverse()){
       const x1=at(t.a),x2=at(t.b+1),mid=(x1+x2)/2,half=Math.max((x2-x1)/2-Math.min(out,(x2-x1)/4),6);
       offer({t,k:Math.abs(x-mid)<=half?'move':x<mid?'a':'b'},Math.max(0,x1-x,x-x2));
     }
@@ -448,13 +448,14 @@ function Stay(o){
     clearTimeout(tt);clearTimeout(wt);cancelAnimationFrame(raf);cv.setPointerCapture(e.pointerId);
     const v=hit(e);
     if(v){
-      goal=pos=first();cancelAnimationFrame(zraf);
+      const gliding=goal!==pos;goal=pos=first();cancelAnimationFrame(zraf);
       const x=px(e),from=v.k==='L'?pos:v.k==='R'?pos+len:v.k==='b'?v.t.b+1:v.t.a;
-      hot=v.t||null;drag={...v,x,x0:x,g:pos+vo+(x-left)/ppd-from};refresh();requestAnimationFrame(pan);return;
+      hot=v.t||null;drag={...v,gliding,id:e.pointerId,x,x0:x,g:pos+vo+(x-left)/ppd-from};refresh();requestAnimationFrame(pan);return;
     }
-    drag={k:'cal',v:0,x:e.clientX,lx:e.clientX,lt:e.timeStamp};
+    drag={id:e.pointerId,k:'cal',v:0,x:e.clientX,lx:e.clientX,lt:e.timeStamp};
   };
   cv.onpointermove=e=>{
+    if(drag&&e.pointerId!==drag.id)return;
     if(!drag){
       const v=e.pointerType==='mouse'?hit(e):null,t=v?.t||null;
       const lk=v&&(v.k==='L'&&fixL||v.k==='R'&&fixR);
@@ -470,9 +471,9 @@ function Stay(o){
   };
   cv.onpointerleave=()=>{if(!drag&&hot){hot=null;cv.style.cursor='';draw()}};
   cv.onpointerup=cv.onpointercancel=e=>{
-    if(!drag)return;
+    if(!drag||e.pointerId!==drag.id)return;
     if(drag.k!=='cal'){
-      const tap=!drag.m&&e.type==='pointerup'&&!drag.t&&drag.k,how=drag.m&&(drag.t?'trip':drag.k);drag=hot=null;if(tap)toggle(tap);if(how)tidy(how);cv.style.cursor='';zoom();draw();return}
+      const tap=!drag.m&&e.type==='pointerup'&&!drag.t&&drag.k,how=drag.m?(drag.t?'trip':drag.k):drag.gliding&&'slide';drag=hot=null;if(tap)toggle(tap);if(how)tidy(how);cv.style.cursor='';zoom();draw();return}
     const v=e.timeStamp-drag.lt>80?0:drag.v;drag=null;go(pos-(calm.matches||Math.abs(v)<.25?0:v*160/ppd),()=>tidy('slide'));
   };
   cv.addEventListener('wheel',e=>{
@@ -487,10 +488,10 @@ function Stay(o){
   q('.pre').innerHTML=[30,60,90,180].map(v=>`<button data-n="${v}">${v}</button>`).join('');
   q('.pre').onclick=e=>{const v=e.target.dataset.n;if(v)setN(+v)};
   q('.less').onclick=()=>setN(n-1);q('.plus').onclick=()=>setN(n+1);
-  q('.n').oninput=e=>{const v=+e.target.value;if(v>=1&&v<=MAXN){n=Math.round(v);if(!both())hold=n;settle();refresh()}};
-  q('.n').onblur=e=>setN(+e.target.value||n);
+  q('.n').oninput=e=>{clearTimeout(tt);const v=+e.target.value;if(v>=1&&v<=MAXN){n=Math.round(v);if(!both())hold=n;settle();refresh()}};
+  q('.n').onblur=e=>{setN(+e.target.value||n);tidy('trip')};
   q('.fl').onclick=()=>toggle('L');q('.fr').onclick=()=>toggle('R');
-  q('.cnt').checked=count;q('.cnt').onchange=e=>{count=e.target.checked;settle();refresh()};
+  q('.cnt').checked=count;q('.cnt').onchange=e=>{count=e.target.checked;settle();refresh();tidyLater('trip')};
   q('.io').innerHTML=`<span>Enter: ${dateField('E','Enter the country')}</span><span>Leave: ${dateField('L','Leave the country')}</span>`;
 
   // Dates. A first day picked past the last one moves the pair and keeps its length. What the dates were when the
@@ -498,13 +499,14 @@ function Stay(o){
   let was=null;
   const tripOf=e=>trips[e.target.closest('[data-i]')?.dataset.i];
   q('.sum').addEventListener('focusin',e=>{if(e.target.type!=='date')return;const t=tripOf(e);was=t?{a:t.a,b:t.b}:{a:first(),b:last()}});
-  q('.sum').addEventListener('focusout',e=>{if(e.target.type==='date')setTimeout(()=>{if(!el.isConnected)return;if(typed){typed=false;go(goal,()=>tidy('slide'))}texts(first(),last())})});
+  q('.sum').addEventListener('focusout',e=>{if(e.target.type!=='date')return;const how=typed;typed=false;
+    setTimeout(()=>{if(!el.isConnected)return;if(how==='trip')tidy(how);else if(how)go(goal,()=>tidy('slide'));texts(first(),last())})});
   q('.sum').addEventListener('change',e=>{
     const k=e.target.dataset.k,d=e.target.type==='date'?parse(e.target.value):null,t=tripOf(e);if(d===null||!was)return;
     if(k==='a')d<=was.b&&was.b-d<=MAXL?setTrip(t,d,was.b,'L'):setTrip(t,d,d+was.b-was.a);
     if(k==='b'&&d>=t.a&&d-t.a<=MAXL)setTrip(t,t.a,d,'R');
     // a date picked for a locked end slides the whole stay there
-    if(k==='E'||k==='L')typed=true;
+    if(t){if(t.a!==was.a||t.b!==was.b){clearTimeout(tt);typed='trip'}}else typed=true;
     if(k==='E'){if(fixL||!fixR)go(d);else if(d<=was.b)setStart(d)}
     if(k==='L'){if(fixR)go(both()?d-len+1:walk(d,-1,hold));else if(d>=first())setEnd(d,true)}
   });
@@ -516,7 +518,7 @@ function Stay(o){
     const want=Math.max(a,Math.min(a+Math.floor((z-a+1)/3),z-l)),open=d=>!trips.some(t=>t.a<=d+l&&t.b>=d);
     let d=want;
     for(let k=0;k<=z-a;k++){if(want+k+l<=z&&open(want+k)){d=want+k;break}if(want-k>=a&&open(want-k)){d=want-k;break}}
-    trips.push({a:d,b:d+l});settle();rows();refresh();
+    trips.push({a:d,b:d+l});settle();rows();refresh();tidy('trip');
   };
   const drop=i=>{lost=trips.splice(i,1);settle();rows();refresh()};
   q('.trips').onclick=e=>{if(e.target.closest('.rm')){drop(e.target.closest('[data-i]').dataset.i);q('.back').focus({preventScroll:true})}};
@@ -532,7 +534,7 @@ function Stay(o){
   q('.del').onclick=()=>remove(self);
   el.addEventListener('pointerdown',()=>active=self,true);el.addEventListener('focusin',()=>active=self);
   const ro=new ResizeObserver(draw);ro.observe(cv);ro.observe(ends);
-  if(len)keep();else{len=1;follow()}
+  if(len)keep();else len=walk(first(),1,hold)-first()+1;
   rows();
   return self;
 }
@@ -559,7 +561,7 @@ function totals(inn){
   for(let i=0,j=0;i<inn.length;i++){const p=P(inn[i]),end=day(p.y+1,p.m,p.d);while(j<inn.length&&inn[j]<end)j++;if(j-i>best){best=j-i;from=inn[i]}}
   const p=P(from),clash=[];
   stays.forEach((s,i)=>stays.slice(i+1).forEach(t=>{if(s.first()<=t.last()&&t.first()<=s.last())clash.push(`${s.name()} and ${t.name().toLowerCase()} overlap.`)}));
-  el.innerHTML=`<b>In country:</b> ${Object.entries(by).map(([y,c])=>`<b>${num(c,'day')}</b> in ${y}`).join(', ')}.<br>Most in any 12 months: <b>${num(best,'day')}</b>, from ${md(from)}, ${p.y}.${clash.length?`<br>${clash.join(' ')} Shared days count once.`:''}`;
+  el.innerHTML=!inn.length?'<b>In country:</b> <b>0 days</b>.':`<b>In country:</b> ${Object.entries(by).map(([y,c])=>`<b>${num(c,'day')}</b> in ${y}`).join(', ')}.<br>Most in any 12 months: <b>${num(best,'day')}</b>, from ${md(from)}, ${p.y}.${clash.length?`<br>${clash.join(' ')} Shared days count once.`:''}`;
   steady(h);
 }
 // the totals sit above the sliders: a line more or less must not move the slider away from the finger
@@ -571,7 +573,7 @@ function steady(h){
 addEventListener('pointerdown',()=>down=true,true);
 for(const k of ['pointerup','pointercancel'])addEventListener(k,()=>{down=false;const el=$('tot'),h=el.offsetHeight;el.style.minHeight='';steady(h)},true);
 function months(map,edge,days){
-  const A=P(days[0]),Z=P(days.at(-1)),many=(Z.y-A.y)*12+Z.m-A.m>=24;
+  const A=P(days[0]),Z=P(days[days.length-1]),many=(Z.y-A.y)*12+Z.m-A.m>=24;
   let y=A.y,m=A.m,out='';
   while(y<Z.y||y===Z.y&&m<=Z.m){
     const s=day(y,m,1),e=day(y,m+1,1),lead=(P(s).w+6)%7;let any=false,h='';
@@ -651,8 +653,8 @@ $('copy').onclick=async()=>{
 
 /* A stay from outside (saved, file, code), checked, or null */
 const int=(v,a,b)=>Number.isInteger(v)&&v>=a&&v<=b;
-const fix=s=>s&&int(s.n,1,MAXN)&&int(s.p,LO,HI)?{n:s.n,p:s.p,fl:s.fl??s.f===false,fr:s.fr??s.f===false,l:int(s.l,1,2e4)?s.l:0,c:s.c!==false,
-  t:(Array.isArray(s.t)?s.t:[]).filter(t=>t&&int(t.a,LO,HI)&&int(t.b,t.a,Math.min(HI,t.a+MAXL))).slice(0,MAXT).map(t=>({a:t.a,b:t.b}))}:null;
+const fix=s=>s&&int(s.n,1,MAXN)&&int(s.p,MIN,HI)?{n:s.n,p:s.p,fl:s.fl??s.f===false,fr:s.fr??s.f===false,l:int(s.l,1,MAXSPAN)?s.l:0,c:s.c!==false,
+  t:(Array.isArray(s.t)?s.t:[]).filter(t=>t&&int(t.a,MIN,HI+MAXSPAN)&&int(t.b,t.a,t.a+MAXL)).slice(0,MAXT).map(t=>({a:t.a,b:t.b}))}:null;
 
 /* Export. Dates are YYYY-MM-DD; both dates of a pair are included. daysInCountry is worked out from the rest. */
 const exported=()=>({
@@ -670,11 +672,13 @@ const packed=()=>['1',...stays.map(s=>{
   const o=s.data();return[o.n,o.p-LO,o.l,o.fl|o.fr<<1|o.c<<2,...o.t.flatMap(t=>[t.a-o.p,t.b-t.a])].map(v=>Number(v).toString(36)).join('.');
 })].join('_');
 // both readers return checked stays, or null when the text is something else
-const listed=l=>{const v=l.map(fix);return v.length&&v.length<=MAXS&&v.every((s,i)=>s&&s.l===l[i].l&&s.t.length===l[i].t.length)?v:null};
+const listed=l=>{const v=l.map(fix);return v.length&&v.length<=MAXS&&v.every((s,i)=>s&&s.l&&s.l===l[i].l&&s.t.length===l[i].t.length)?v:null};
 function unpack(text){
+  if(typeof text!=='string')return null;
   const m=/(?:^|#p=)(1(?:_[0-9a-z.-]+)+)$/.exec(text.trim());if(!m)return null;
   return listed(m[1].split('_').slice(1).map(g=>{
-    const[n,p,l,fl,...r]=g.split('.').map(v=>parseInt(v,36)),t=[];
+    const[n,p,l,fl,...r]=g.split('.').map(v=>{const x=parseInt(v,36);return x.toString(36)===v?x:NaN}),t=[];
+    if(!int(fl,0,7)||r.length%2||r.length>2*MAXT)return null;
     for(let i=0;i+1<r.length;i+=2)t.push({a:p+LO+r[i],b:p+LO+r[i]+r[i+1]});
     return{n,p:p+LO,l,fl:!!(fl&1),fr:!!(fl&2),c:!!(fl&4),t};
   }));
@@ -682,9 +686,14 @@ function unpack(text){
 function readFile(text){
   let v;try{v=JSON.parse(text)}catch(e){return unpack(text)}
   if(v?.format!=='never-overstay'||v.version!==1||!Array.isArray(v.stays))return null;
-  const d=x=>{const r=typeof x==='string'?parse(x):null;return r!==null&&iso(r)===x?r:NaN};
-  return listed(v.stays.map(s=>s&&{n:s.targetDays,p:d(s.enter),l:d(s.leave)-d(s.enter)+1,fl:!!s.locked?.enter,fr:!!s.locked?.leave,c:s.travelDaysCountAsInCountry!==false,
-    t:(Array.isArray(s.outOfCountry)?s.outOfCountry:[]).map(t=>({a:d(t?.from),b:d(t?.to)}))}));
+  const d=x=>{const r=typeof x==='string'?Date.parse(x)/D:NaN;return Number.isInteger(r)&&iso(r)===x?r:NaN};
+  return listed(v.stays.map(s=>{
+    if(!s)return null;
+    const {locked={},outOfCountry:t=[],travelDaysCountAsInCountry:c=true}=s;
+    if(!locked||typeof locked!=='object'||Array.isArray(locked)||!Array.isArray(t)||t.length>MAXT)return null;
+    const {enter:fl=false,leave:fr=false}=locked,p=d(s.enter);
+    return [fl,fr,c].every(x=>typeof x==='boolean')?{n:s.targetDays,p,l:d(s.leave)-p+1,fl,fr,c,t:t.map(t=>({a:d(t?.from),b:d(t?.to)}))}:null;
+  }));
 }
 // inside Claude a page cannot start a download itself and has to ask the app
 let saver=null;const hosted=!!window.claude?.use;
