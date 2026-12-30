@@ -2,15 +2,18 @@
 <html lang="en">
 <head>
 <meta charset="utf-8">
+<!-- the browser refuses anything that is not from this site -->
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self' 'unsafe-inline'; style-src 'unsafe-inline'; font-src 'self'; img-src 'self' data: blob:; media-src blob:; connect-src 'self'; worker-src 'self'; manifest-src 'self'; base-uri 'none'; form-action 'none'">
 <meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
 <title>Never overstay - 90 day stay calculator</title>
 <meta name="claude:search" content="Never overstay, a stay planner and day counter. Each stay is a box with a colorful calendar ribbon to slide, trips out of the country to add, drag and resize, and a list of dates. A calendar below shows every day in and out of the country, with totals per year and for any 12 months.">
 <meta name="description" content="Plan one or more stays in a country, slide each one on a calendar, add trips out, and see how many days count.">
 <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='7' fill='%23f8b4d0'/%3E%3Cpath d='M12 7H7v18h5M20 7h5v18h-5' fill='none' stroke='%2316181d' stroke-width='3.4'/%3E%3C/svg%3E">
-<link rel="preconnect" href="https://fonts.googleapis.com">
-<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
-<link href="https://fonts.googleapis.com/css2?family=Schibsted+Grotesk:wght@400;600;800&display=swap" rel="stylesheet">
+<link rel="manifest" href="manifest.webmanifest">
+<link rel="apple-touch-icon" href="icon-180.png">
+<link rel="preload" href="fonts/schibsted-grotesk.woff2" as="font" type="font/woff2" crossorigin>
 <style>
+@font-face{font-family:"Schibsted Grotesk";src:url(fonts/schibsted-grotesk.woff2) format("woff2");font-weight:400 800;font-display:swap}
 :root{color-scheme:light dark;--bg:light-dark(#fff,#14161b);--ink:light-dark(#16181d,#f3f4f6);--mute:light-dark(#5b606b,#a9afbb);--line:light-dark(#d9dce1,#363a44)}
 :root[data-theme=light]{color-scheme:light}:root[data-theme=dark]{color-scheme:dark}
 *{box-sizing:border-box;min-width:0}
@@ -804,6 +807,9 @@ matchMedia('(prefers-color-scheme:dark)').addEventListener('change',redraw);
 const mo=new MutationObserver(redraw);mo.observe(document.documentElement,{attributes:true,attributeFilter:['data-theme']});
 document.fonts?.ready.then(redraw);
 }
+
+// works offline after the first visit
+if('serviceWorker' in navigator&&!window.claude?.use&&location.protocol.startsWith('http'))navigator.serviceWorker.register('sw.js').catch(()=>{});
 </script>
 </body>
 </html>

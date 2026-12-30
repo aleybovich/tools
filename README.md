@@ -10,7 +10,8 @@ lists them all.
 - [Never overstay](never-overstay/) - stay calculator: plan one or more stays of up
   to 90 (or any number of) days by sliding a calendar, lock either end, add time
   out of the country, and see the days left or overstayed. Import and export by
-  QR code or file. Nothing is uploaded.
+  QR code or file. Works offline after the first visit and makes no calls to
+  other sites. When a file listed in its `sw.js` changes, bump `CACHE` there.
 
 To add a tool: put it in its own folder (static files, opened at
 `<folder>/index.html`), add a `cover.jpg` (1280×720) and `cover-640.jpg`, and add
