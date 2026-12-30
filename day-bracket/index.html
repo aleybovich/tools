@@ -4,7 +4,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
 <title>Day Bracket - sliding date range picker</title>
-<meta name="claude:search" content="Day Bracket, a sliding date range picker and day counter. Slide a colorful calendar ribbon under a fixed bracket of 90 or any number of days to see the first and last day. Trips out of the country can be added so those days are not counted.">
+<meta name="claude:search" content="Day Bracket, a sliding date range picker and day counter. Slide a colorful calendar ribbon under a fixed bracket of 90 or any number of days to see the first and last day. Trips out of the country can be added so those days are not counted, and dragged along the ribbon.">
 <meta name="description" content="Slide the calendar under a fixed bracket of 90 (or any number of) days and see the first and last day.">
 <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='7' fill='%23f8b4d0'/%3E%3Cpath d='M12 7H7v18h5M20 7h5v18h-5' fill='none' stroke='%2316181d' stroke-width='3.4'/%3E%3C/svg%3E">
 <link rel="preconnect" href="https://fonts.googleapis.com">
@@ -36,6 +36,7 @@ h1{font-size:22px;line-height:1.1;font-weight:800;margin:0}
 #ends b,#n,.g{font-variant-numeric:tabular-nums}
 #ends b{display:block;font-weight:800;font-size:clamp(34px,8.5vw,92px);line-height:1;letter-spacing:-.03em;white-space:nowrap}
 #rib{display:block;width:100%;height:clamp(190px,30vh,260px);margin-block:14px 16px;cursor:grab;touch-action:pan-y;user-select:none;-webkit-user-select:none}
+#rib.trip-hover{cursor:move}
 #rib:active{cursor:grabbing}
 #rib:focus-visible{outline-offset:-3px}
 .nudge{justify-content:center}
@@ -135,7 +136,7 @@ const isOut=d=>trips.some(t=>{if(!valid(t))return false;const[f,l]=gap(t);return
 // walk from d in direction dir until n in-country days are counted
 const walk=(d,dir)=>{for(let k=0;;d+=dir)if(!isOut(d)&&++k===n)return d};
 const cv=$('rib'),cx=cv.getContext('2d');
-let ppd=4;
+let ppd=4,left=0,drag=null,hot=null;
 // calendar days inside the bracket; eases so the ribbon zooms instead of jumping when a trip slides in
 let zraf=0;
 const span=()=>{const a=Math.round(pos);return walk(a,1)-a+1};
@@ -153,7 +154,7 @@ function draw(){
   cx.setTransform(k,0,0,k,0,0);cx.clearRect(0,0,w,h);
   const cs=getComputedStyle(document.body),bg=cs.backgroundColor,ink=cs.color,ff='"Schibsted Grotesk",system-ui,sans-serif';
   const sp=seen||n,bw=Math.min(e.width,sp*64),L=e.left-r.left+(e.width-bw)/2,R=L+bw;
-  ppd=bw/sp;
+  ppd=bw/sp;left=L;
   const X=d=>L+(d-pos)*ppd,t=14,b=h-14;
   const d0=Math.floor(pos-L/ppd),d1=Math.ceil(pos+(w-L)/ppd),ms=[];
   let p=P(d0),y=p.y,m=p.m;
@@ -169,6 +170,12 @@ function draw(){
     cx.strokeStyle='rgba(22,24,29,.3)';cx.lineWidth=1.5;cx.beginPath();
     for(let q=Math.floor((x-h)/9)*9;q<x2;q+=9){cx.moveTo(q,b);cx.lineTo(q+b-t,t)}
     cx.stroke();cx.restore();
+  }
+  // frame each whole trip, travel days included: this is the part you can drag
+  for(const v of trips){
+    if(!valid(v))continue;
+    const x=X(v.a),x2=X(v.b+1);if(x2<-9||x>w+9)continue;
+    cx.strokeStyle='#16181d';cx.lineWidth=v===hot?3:1.5;cx.strokeRect(x+1,t+2,x2-x-2,b-t-4);
   }
   cx.globalAlpha=.42;cx.fillStyle=bg;cx.fillRect(0,t,L,b-t);cx.fillRect(R,t,w-R,b-t);cx.globalAlpha=1;
   cx.fillStyle='#16181d';cx.textBaseline='alphabetic';
@@ -192,6 +199,13 @@ function draw(){
     if(big||o.m===0){cx.font='600 '+(big?15:13)+'px '+ff;cx.fillText(o.y,big?Math.min(Math.max(o.x+pad,pad),o.x2-cx.measureText(o.y).width-pad):o.x+pad,t+size+(big?34:30))}
   }
   if(today>=d0&&today<=d1){const x=X(today)+ppd/2;cx.fillStyle='#16181d';cx.beginPath();cx.arc(x,b-54,4,0,7);cx.fill();if(sp<=200){cx.font='600 13px '+ff;cx.fillText('Today',x+8,b-50)}}
+  // dates of the trip being dragged
+  if(drag?.t){
+    const v=drag.t,f=d=>{const q=P(d);return M[q.m].slice(0,3)+' '+q.d},s=f(v.a)+' to '+f(v.b);
+    cx.font='800 16px '+ff;cx.textAlign='center';
+    const tw=cx.measureText(s).width+20,mid=clamp((X(v.a)+X(v.b+1))/2,tw/2+4,w-tw/2-4),my=(t+b)/2+8;
+    cx.fillStyle='#16181d';cx.fillRect(mid-tw/2,my-16,tw,32);cx.fillStyle='#fff';cx.fillText(s,mid,my+6);
+  }
   // the static bracket
   cx.strokeStyle=ink;cx.lineWidth=6;cx.lineJoin='miter';
   const arm=Math.min(24,bw/3);
@@ -257,9 +271,28 @@ function rows(){
     <label>Left on<input type="date" data-k="a" value="${t.a===null?'':iso(t.a)}"></label>
     <label>Back on<input type="date" data-k="b" value="${t.b===null?'':iso(t.b)}"></label>
     <label class="ck"><input type="checkbox" data-k="c"${t.c?' checked':''}>Count the day I leave and the day I return</label>
+    <button class="sq" data-mv="-1" aria-label="Move this trip one day earlier">←</button>
+    <button class="sq" data-mv="1" aria-label="Move this trip one day later">→</button>
     <button data-rm>Remove</button><output></output></fieldset>`).join('');
   $('add').textContent=trips.length?'+ Add another':'+ Add time out of the country';
   $('add').disabled=trips.length>=MAXT;
+}
+
+function move(t,a){
+  const len=t.b-t.a;a=clamp(Math.round(a),LO,HI-len);if(a===t.a)return;
+  t.a=a;t.b=a+len;
+  const el=$('trips').children[trips.indexOf(t)];
+  for(const k of ['a','b'])el.querySelector(`[data-k=${k}]`).value=iso(t[k]);
+  refresh();
+}
+// the trip under a pointer, with at least 28px to grab
+function hit(e){
+  const x=e.clientX-cv.getBoundingClientRect().left;
+  return trips.findLast(t=>{
+    if(!valid(t))return false;
+    const x1=left+(t.a-pos)*ppd,x2=left+(t.b+1-pos)*ppd,pad=Math.max(0,(28-x2+x1)/2);
+    return x>=x1-pad&&x<=x2+pad;
+  })||null;
 }
 
 let goal=pos;
@@ -272,14 +305,18 @@ function go(to){
 }
 function setN(v){v=clamp(Math.round(v),1,730);if(!v)return;n=v;$('n').value=n;render()}
 
-let drag=null;
-cv.addEventListener('pointerdown',e=>{if(e.button)return;cancelAnimationFrame(raf);cv.setPointerCapture(e.pointerId);drag={v:0,x:e.clientX,lx:e.clientX,lt:e.timeStamp}});
+cv.addEventListener('pointerdown',e=>{if(e.button)return;cancelAnimationFrame(raf);cv.setPointerCapture(e.pointerId);
+  const t=hit(e);
+  if(t){goal=pos=Math.round(pos);hot=t;drag={t,x:e.clientX,p:t.a};render();return}
+  drag={v:0,x:e.clientX,lx:e.clientX,lt:e.timeStamp}});
 cv.addEventListener('pointermove',e=>{
-  if(!drag)return;
+  if(!drag){const t=e.pointerType==='mouse'?hit(e):null;if(t!==hot){hot=t;cv.classList.toggle('trip-hover',!!t);draw()}return}
+  if(drag.t){drag.p+=(e.clientX-drag.x)/ppd;drag.x=e.clientX;move(drag.t,drag.p);return}
   const dt=e.timeStamp-drag.lt;if(dt>0){drag.v=.6*drag.v+.4*(e.clientX-drag.lx)/dt;drag.lx=e.clientX;drag.lt=e.timeStamp}
   drag.p=clamp((drag.p??pos)-(e.clientX-drag.x)/ppd,LO,HI);drag.x=e.clientX;pos=drag.p;render();
 });
-const drop=e=>{if(!drag)return;const v=e.timeStamp-drag.lt>80?0:drag.v;drag=null;go(pos-(calm.matches||Math.abs(v)<.25?0:v*160/ppd))};
+cv.addEventListener('pointerleave',()=>{if(!drag&&hot){hot=null;cv.classList.remove('trip-hover');draw()}});
+const drop=e=>{if(!drag)return;if(drag.t){drag=hot=null;draw();return}const v=e.timeStamp-drag.lt>80?0:drag.v;drag=null;go(pos-(calm.matches||Math.abs(v)<.25?0:v*160/ppd))};
 cv.addEventListener('pointerup',drop);cv.addEventListener('pointercancel',drop);
 let wt=0;
 cv.addEventListener('wheel',e=>{
@@ -310,6 +347,8 @@ $('trips').onchange=e=>{
   t[k]=k==='c'?e.target.checked:parse(e.target.value);refresh();
 };
 $('trips').onclick=e=>{
+  const mv=e.target.dataset.mv;
+  if(mv){const t=trips[e.target.closest('.trip').dataset.i];if(valid(t))move(t,t.a+ +mv);return}
   if(!('rm' in e.target.dataset))return;
   trips.splice(e.target.closest('.trip').dataset.i,1);rows();refresh();$('add').focus();
 };
