@@ -113,7 +113,7 @@ footer{font:500 12px/1.6 var(--f-mono);color:var(--ink-dim);letter-spacing:.04em
       <h1>Tools<span>.</span></h1>
       <p class="tag">Small utilities that run entirely in your browser. Files you open stay on your device: nothing is uploaded.</p>
     </div>
-    <span class="count" id="count">2 tools</span>
+    <span class="count" id="count">3 tools</span>
   </header>
 
   <main>
@@ -126,6 +126,10 @@ footer{font:500 12px/1.6 var(--f-mono);color:var(--ink-dim);letter-spacing:.04em
       <article class="card">
         <a class="cover" href="vectosculpt/" tabindex="-1" aria-hidden="true"><img src="vectosculpt/cover.jpg" alt="" width="1280" height="720"></a>
         <div class="body"><h2><a href="vectosculpt/">VectoSculpt</a></h2><div class="actions"><a class="open" href="vectosculpt/">Open</a></div></div>
+      </article>
+      <article class="card">
+        <a class="cover" href="day-bracket/" tabindex="-1" aria-hidden="true"><img src="day-bracket/cover.jpg" alt="" width="1280" height="720"></a>
+        <div class="body"><h2><a href="day-bracket/">Day Bracket</a></h2><div class="actions"><a class="open" href="day-bracket/">Open</a></div></div>
       </article>
     </section>
   </main>
@@ -159,6 +163,17 @@ const TOOLS = [
     desc: 'Open or paste an SVG and reshape it node by node: drag points and curve handles, turn segments into curves or arcs, draw new paths and shapes, snap and weld, and transform. Export a clean SVG or a PNG at any size.',
     chips: ['Runs in your browser', 'Nothing uploaded', 'Node-level editing', 'Undo & redo'],
     specs: [['Edits', 'Paths, nodes, shapes, fills and strokes'], ['Saves', 'SVG or PNG, plus a gallery kept in your browser']]
+  },
+  {
+    path: 'day-bracket/',
+    title: 'Day Bracket',
+    kind: 'Date range picker',
+    badge: 'New',
+    cover: 'day-bracket/cover.jpg',
+    coverSmall: 'day-bracket/cover-640.jpg',
+    desc: 'Pick a fixed stretch of days, 90 or any number up to 730, by sliding the calendar under a bracket that stays still. The first and last day update as you slide.',
+    chips: ['Runs in your browser', '1 to 730 days', 'Counts weekdays', 'Works on phones'],
+    specs: [['Sets', 'By sliding, or from a start or end date'], ['Saves', 'Your last range, kept in your browser']]
   }
 ];
 
