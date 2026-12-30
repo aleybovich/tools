@@ -38,7 +38,6 @@ h1{font-size:22px;line-height:1.1;font-weight:800;margin:0}
 #rib{display:block;width:100%;height:clamp(190px,30vh,260px);margin-block:14px 16px;cursor:grab;touch-action:pan-y;user-select:none;-webkit-user-select:none}
 #rib:active{cursor:grabbing}
 #rib:focus-visible{outline-offset:-3px}
-.nudge{justify-content:center}
 #facts{text-align:center;margin:16px 0 0;color:var(--mute)}
 #facts b{color:var(--ink)}
 .jump{padding-block:32px 8px}
@@ -67,7 +66,6 @@ h2{font-size:18px;font-weight:800;margin:0 0 6px}
 .g .end{background:var(--ink);color:var(--bg);font-weight:800}
 .g .s{border-radius:8px 0 0 8px}.g .e{border-radius:0 8px 8px 0}.g .s.e{border-radius:8px}
 .g .now{text-decoration:underline;text-decoration-thickness:2px;text-underline-offset:4px}
-@media(max-width:600px){.nudge{flex-wrap:nowrap;gap:6px}.nudge button{flex:1;padding:0 2px;font-size:14px;white-space:nowrap}}
 </style>
 </head>
 <body>
@@ -91,9 +89,6 @@ h2{font-size:18px;font-weight:800;margin:0 0 6px}
 <canvas id="rib" tabindex="0" role="slider" aria-label="Calendar position. Arrow keys move one day, Page Up and Page Down move a week"></canvas>
 
 <div class="band"><div class="in">
-  <div class="row nudge">
-    <button data-by="-7">−1 week</button><button data-by="-1">−1 day</button><button data-by="1">+1 day</button><button data-by="7">+1 week</button>
-  </div>
   <p id="verdict" role="status"></p>
   <p id="facts"></p>
 </div></div>
@@ -384,7 +379,6 @@ cv.addEventListener('wheel',e=>{
 },{passive:false});
 const by=d=>{const moving=Math.abs(goal-pos)<40&&goal!==pos&&!drag;go((moving?goal:Math.round(pos))+d)};
 cv.addEventListener('keydown',e=>{const d={ArrowRight:1,ArrowUp:1,ArrowLeft:-1,ArrowDown:-1,PageUp:7,PageDown:-7}[e.key];if(d){e.preventDefault();by(d)}});
-for(const q of document.querySelectorAll('[data-by]'))q.onclick=()=>by(+q.dataset.by);
 $('pre').innerHTML=[30,60,90,180].map(v=>`<button data-n="${v}">${v}</button>`).join('');
 $('pre').onclick=e=>{const v=e.target.dataset.n;if(v)setN(+v)};
 $('less').onclick=()=>setN(n-1);$('more').onclick=()=>setN(n+1);
