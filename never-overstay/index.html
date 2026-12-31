@@ -254,7 +254,7 @@ function Stay(o){
       changed=true;side=t.a<a?'L':'R';
       if(t.b<a||t.a>z||y<=x){gone.push({a:t.a,b:t.b});trips.splice(trips.indexOf(t),1)}else{t.a=x;t.b=y}
       // cutting changes the days in country: a slide moves the end, a dragged end stays where it was put
-      if(how==='slide')follow();else if(how==='trip')settle();else if(fixL||fixR)keep();else settle(how==='R'?'L':'R');
+      if(how==='slide')follow();else if(how==='trip')settle();else keep();
     }
     if(changed){
       if(gone.length){lost=gone;rows();say(side,'Time out removed')}
@@ -398,21 +398,16 @@ function Stay(o){
   function setN(v){v=clamp(Math.round(v),1,MAXN);if(!v)return;if(v!==n){n=v;if(!both())hold=n;settle()}q('.n').value=n;refresh();tidyLater('trip')}
   function setTrip(t,a,b,side='R'){if(a===t.a&&b===t.b)return;t.a=a;t.b=b;settle(side);refresh()}
   function move(t,a){const l=t.b-t.a;a=clamp(Math.round(a),LO,HI-l);setTrip(t,a,a+l)}
-  // Move one end by hand, if it is not locked. With the other end locked only this one moves and the days change.
-  // With both free, dragging either end takes the other along; alone=true moves just this one.
+  // Move one end by hand, if it is not locked. Only this end moves, so the days in country change.
   function setStart(a){
     if(fixL)return;
-    const o=first(),z=last();a=Math.round(a);
-    a=fixR?clamp(a,Math.max(LO,z-CAP+1),z):clamp(a,LO,HI);if(a===o)return;
-    jump(a);if(fixR){len=z-a+1;keep()}else follow();
-    refresh();
+    const z=last();a=clamp(Math.round(a),Math.max(LO,z-CAP+1),z);if(a===first())return;
+    jump(a);len=z-a+1;keep();refresh();
   }
-  function setEnd(z,alone=fixL){
+  function setEnd(z){
     if(fixR)return;
     z=Math.round(z);if(z===last())return;
-    if(alone){len=clamp(z-first()+1,1,CAP);keep()}
-    else{z=clamp(z,LO+hold,HI);const a=walk(z,-1,hold);jump(a);len=z-a+1}
-    refresh();
+    len=clamp(z-first()+1,1,CAP);keep();refresh();
   }
 
   // what is under the pointer: a bracket end (L, R), a trip's side (a, b), a trip's middle (move), or nothing
@@ -508,7 +503,7 @@ function Stay(o){
     // a date picked for a locked end slides the whole stay there
     if(t){if(t.a!==was.a||t.b!==was.b){clearTimeout(tt);typed='trip'}}else typed=true;
     if(k==='E'){if(fixL||!fixR)go(d);else if(d<=was.b)setStart(d)}
-    if(k==='L'){if(fixR)go(both()?d-len+1:walk(d,-1,hold));else if(d>=first())setEnd(d,true)}
+    if(k==='L'){if(fixR)go(both()?d-len+1:walk(d,-1,hold));else if(d>=first())setEnd(d)}
   });
   q('.add').onclick=()=>{
     // both ends fixed and over the limit: make the trip exactly long enough to fit. Otherwise a week
