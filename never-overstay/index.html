@@ -17,9 +17,9 @@
 :root{color-scheme:light dark;--bg:light-dark(#fff,#14161b);--ink:light-dark(#16181d,#f3f4f6);--mute:light-dark(#5b606b,#a9afbb);--line:light-dark(#d9dce1,#363a44)}
 :root[data-theme=light]{color-scheme:light}:root[data-theme=dark]{color-scheme:dark}
 *{box-sizing:border-box;min-width:0}
-html{overflow-anchor:none;padding-top:env(safe-area-inset-top,0px);padding-bottom:env(safe-area-inset-bottom,0px);-webkit-text-size-adjust:100%}
+html{overflow-anchor:none;scroll-padding-top:calc(var(--top,0px) + 12px);padding-bottom:env(safe-area-inset-bottom,0px);-webkit-text-size-adjust:100%}
 body{margin:0;background:var(--bg);color:var(--ink);font:16px/1.5 "Schibsted Grotesk",system-ui,sans-serif;overflow-x:clip}
-main{max-width:1272px;margin-inline:auto;padding:24px max(16px,env(safe-area-inset-right,0px)) 56px max(16px,env(safe-area-inset-left,0px))}
+main{max-width:1272px;margin-inline:auto;padding:0 max(16px,env(safe-area-inset-right,0px)) 56px max(16px,env(safe-area-inset-left,0px))}
 button,.n{font:inherit;color:inherit;height:44px;border:1.5px solid var(--line);background:none;border-radius:8px;padding:0 14px}
 button{cursor:pointer;font-weight:600}
 button:hover{border-color:var(--ink)}
@@ -118,7 +118,13 @@ button:disabled{opacity:.5;cursor:default}
 #lays li .go span{display:block;font-weight:400;font-size:15px;opacity:.75}
 #name label{display:block;font-weight:600}
 #nm{display:block;width:100%;height:48px;margin-top:6px;padding:0 12px;font:inherit;color:inherit;background:none;border:1.5px solid var(--line);border-radius:8px}
-#tot{margin:0 0 16px}
+/* stays on screen while the stays scroll under it; on a low screen only the totals do */
+#top{position:sticky;top:0;z-index:5;padding-top:calc(24px + env(safe-area-inset-top,0px));margin-bottom:4px}
+#top::before{content:"";position:absolute;inset:0 -10px;z-index:-1;background:var(--bg);border-bottom:1.5px solid transparent}
+#top.stuck::before{border-color:var(--line)}
+#tot{margin:0;padding-bottom:12px;max-height:30dvh;overflow:auto}
+@media(max-width:680px){#top{padding-top:calc(14px + env(safe-area-inset-top,0px))}#tot{font-size:15px}}
+@media(max-height:600px){#top{padding-top:16px;top:-124px}}
 #tot b{font-weight:800}
 #mon{display:grid;grid-template-columns:repeat(auto-fill,minmax(min(100%,250px),1fr));gap:32px 36px}
 #mon h2{margin-bottom:6px}
@@ -142,6 +148,7 @@ button:disabled{opacity:.5;cursor:default}
 </head>
 <body>
 <main>
+<div id="top">
 <header class="row"><h1>Never overstay</h1>
   <button id="import" class="sq io2" aria-label="Import" title="Import"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M8.5 9H6.8A1.8 1.8 0 0 0 5 10.8v8.4A1.8 1.8 0 0 0 6.8 21h10.4a1.8 1.8 0 0 0 1.8-1.8v-8.4A1.8 1.8 0 0 0 17.2 9h-1.7M12 2.8V15M8.2 11.4 12 15.2l3.8-3.8"/></svg></button>
   <button id="export" class="sq io2" aria-label="Export" title="Export"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M8.5 9H6.8A1.8 1.8 0 0 0 5 10.8v8.4A1.8 1.8 0 0 0 6.8 21h10.4a1.8 1.8 0 0 0 1.8-1.8v-8.4A1.8 1.8 0 0 0 17.2 9h-1.7M12 15V2.8M8.2 6.4 12 2.6l3.8 3.8"/></svg></button></header>
@@ -151,6 +158,7 @@ button:disabled{opacity:.5;cursor:default}
 </div>
 <p id="lerr" role="status"></p>
 <p id="tot"></p>
+</div>
 <div id="stays"></div>
 <div class="row"><button id="more">+ Add another stay</button><button id="undo" class="txt" hidden></button></div>
 <div class="row all"><button id="copy">Copy dates</button></div>
@@ -596,9 +604,14 @@ function totals(inn){
   for(let i=0,j=0;i<inn.length;i++){const p=P(inn[i]),end=day(p.y+1,p.m,p.d);while(j<inn.length&&inn[j]<end)j++;if(j-i>best){best=j-i;from=inn[i]}}
   const p=P(from),clash=[];
   stays.forEach((s,i)=>stays.slice(i+1).forEach(t=>{if(s.first()<=t.last()&&t.first()<=s.last())clash.push(`${s.name()} and ${t.name().toLowerCase()} overlap.`)}));
-  el.innerHTML=!inn.length?'<b>In country:</b> <b>0 days</b>.':`<b>In country:</b> ${Object.entries(by).map(([y,c])=>`<b>${num(c,'day')}</b> in ${y}`).join(', ')}.<br>Most in any 12 months: <b>${num(best,'day')}</b>, from ${md(from)}, ${p.y}.${clash.length?`<br>${clash.join(' ')} Shared days count once.`:''}`;
+  el.innerHTML=!inn.length?'<b>In country:</b> <b>0 days</b>.':`<b>In country:</b> ${Object.entries(by).map(([y,c])=>`<b>${num(c,'day')}</b> in ${y}`).join(', ')}.<br>Most in any 12 months: <b>${num(best,'day')}</b>, from ${md(from)}, ${p.y}.${clash.length?`<br>${clash.length>2?`${clash.length} pairs of stays overlap.`:clash.join(' ')} Shared days count once.`:''}`;
   steady(h);
 }
+// how much of the screen the fixed part takes, for everything that scrolls to a place
+let cover=0;
+const measure=()=>{const t=$('top');cover=t.offsetHeight+parseFloat(getComputedStyle(t).top);document.documentElement.style.setProperty('--top',cover+'px')};
+new ResizeObserver(measure).observe($('top'));addEventListener('resize',measure);
+addEventListener('scroll',()=>$('top').classList.toggle('stuck',scrollY>4),{passive:true});
 // the totals sit above the sliders: a line more or less must not move the slider away from the finger
 let down=false;
 function steady(h){
@@ -640,15 +653,15 @@ function arrange(moved,waited){
   if(down||stays.some(s=>s.busy())||typing()&&!waited){arrangeLater();return}
   if(!stays.includes(moved))moved=list[0];
   const parts=[...document.querySelectorAll('main>:not(#stays),.stay')],tops=parts.map(e=>e.getBoundingClientRect().top);
-  const r0=moved.el.getBoundingClientRect(),inView=r0.bottom>0&&r0.top<innerHeight;
+  const r0=moved.el.getBoundingClientRect(),inView=r0.bottom>cover&&r0.top<innerHeight;
   for(const e of parts)e.getAnimations().forEach(a=>{if(a.id==='sort')a.cancel()});
   // an element that is moved in the page loses the focus, so the one that has it stays put and the others go around it
   const pin=list.find(s=>s.el.contains(document.activeElement))||moved,k=list.indexOf(pin);
   list.forEach((s,i)=>{if(i<k)pin.el.before(s.el);else if(i>k)$('stays').append(s.el)});
   stays.splice(0,stays.length,...list);relabel();overview();
   if(inView){
-    const r=moved.el.getBoundingClientRect(),m=12;
-    if(r.top<m||r.height>innerHeight-2*m)scrollBy(0,r.top-m);else if(r.bottom>innerHeight-m)scrollBy(0,r.bottom-innerHeight+m);
+    const r=moved.el.getBoundingClientRect(),m=12,t=cover+m;
+    if(r.top<t||r.height>innerHeight-t-m)scrollBy(0,r.top-t);else if(r.bottom>innerHeight-m)scrollBy(0,r.bottom-innerHeight+m);
   }
   if(calm.matches)return;
   parts.forEach((e,i)=>{
