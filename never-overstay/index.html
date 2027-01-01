@@ -48,6 +48,7 @@ dialog::backdrop{background:rgba(10,12,16,.55)}
 .hint{margin-top:10px;font-size:15px;color:var(--mute);text-align:center}
 .msg{font-size:15px;text-align:center}.msg:not(:empty){margin-top:12px}
 #cam{display:block;width:100%;aspect-ratio:1;object-fit:cover;border-radius:10px;background:#000}
+#found-t{margin:0;font-size:20px;font-weight:800;overflow-wrap:anywhere}
 #found ul{margin:0 0 4px;padding:0;list-style:none}
 #found li{padding:8px 0;border-bottom:1.5px solid var(--line)}
 #found li span{display:block;font-size:15px;color:var(--mute)}
@@ -111,7 +112,7 @@ canvas:focus-visible{outline-offset:-3px}
 #keep{flex:none;margin-left:auto}#fresh{flex:none}
 button:disabled{opacity:.5;cursor:default}
 #lerr{margin:0 0 14px;color:light-dark(#b3261e,#ff8a80)}#lerr:empty{display:none}
-.dh h2{flex:1}.dh{flex-wrap:nowrap}
+.dh h2{flex:1;overflow-wrap:anywhere}.dh{flex-wrap:nowrap}
 #lays ul{margin:0;padding:0;list-style:none}
 #lays li{display:flex;gap:8px;align-items:center;margin-bottom:8px}
 #lays li .go{flex:1;height:auto;min-height:52px;padding:8px 14px;text-align:left;overflow-wrap:anywhere}
@@ -180,7 +181,7 @@ button:disabled{opacity:.5;cursor:default}
     <label class="big"><input type="file" id="pic" accept="image/*">Photo or screenshot of a QR code</label>
     <label class="big"><input type="file" id="file" accept=".json,application/json">Open a file</label>
   </div>
-  <div id="found" hidden><ul></ul><button id="swap" class="big main">Replace my stays</button><button id="join" class="big">Add to my stays</button></div>
+  <div id="found" hidden><h3 id="found-t"></h3><ul></ul><button id="swap" class="big main">Replace my stays</button><button id="join" class="big">Add to my stays</button></div>
   <p class="msg" role="status"></p>
 </dialog>
 
@@ -200,6 +201,13 @@ button:disabled{opacity:.5;cursor:default}
   <div class="row dh"><h2 id="ask-t">Do you want to save the current draft?</h2><button class="sq cx" aria-label="Close"><svg viewBox="0 0 16 16" aria-hidden="true"><path d="M3 3l10 10M13 3L3 13"/></svg></button></div>
   <button id="yes" class="big main">Yes, save it</button>
   <button id="no" class="big">No, discard it</button>
+  <p class="msg" role="status"></p>
+</dialog>
+
+<dialog id="dup" aria-labelledby="dup-t">
+  <div class="row dh"><h2 id="dup-t"></h2><button class="sq cx" aria-label="Close"><svg viewBox="0 0 16 16" aria-hidden="true"><path d="M3 3l10 10M13 3L3 13"/></svg></button></div>
+  <button id="over" class="big main">Replace the saved one</button>
+  <button id="both" class="big">Keep both</button>
   <p class="msg" role="status"></p>
 </dialog>
 
@@ -706,7 +714,7 @@ const fix=s=>s&&int(s.n,1,MAXN)&&int(s.p,MIN,HI)?{n:s.n,p:s.p,fl:s.fl??s.f===fal
 
 /* Export. Dates are YYYY-MM-DD; both dates of a pair are included. daysInCountry is worked out from the rest. */
 const exported=()=>({
-  format:'never-overstay',version:1,exportedAt:new Date().toISOString(),
+  format:'never-overstay',version:1,exportedAt:new Date().toISOString(),...(layout.name?{name:layout.name}:{}),
   stays:stays.map(s=>{
     const o=s.data(),a=s.first(),z=s.last();let c=0;for(let d=a;d<=z;d++)if(!s.isOut(d))c++;
     return{name:s.name(),targetDays:o.n,daysInCountry:c,enter:iso(a),leave:iso(z),locked:{enter:o.fl,leave:o.fr},
@@ -715,33 +723,41 @@ const exported=()=>({
 });
 // The same data for a QR code, short enough to scan easily: numbers in base 36, "." between them, "_" between stays.
 // 1_<target>.<first day>.<length>.<flags>[.<days from first day>.<nights>]...  Days count from 1950-01-01.
-// flags: 1 first day locked, 2 last day locked, 4 travel days count.
+// flags: 1 first day locked, 2 last day locked, 4 travel days count. After that &n= and the name of the layout, if it has one,
+// as UTF-8 in base64url.
+const b64=v=>btoa(String.fromCharCode(...new TextEncoder().encode(v))).replace(/\+/g,'-').replace(/\//g,'_').replace(/=+$/,'');
+const unb64=v=>new TextDecoder('utf-8',{fatal:true}).decode(Uint8Array.from(atob(v.replace(/-/g,'+').replace(/_/g,'/')),c=>c.charCodeAt(0)));
 const packed=()=>['1',...stays.map(s=>{
   const o=s.data();return[o.n,o.p-LO,o.l,o.fl|o.fr<<1|o.c<<2,...o.t.flatMap(t=>[t.a-o.p,t.b-t.a])].map(v=>Number(v).toString(36)).join('.');
-})].join('_');
-// both readers return checked stays, or null when the text is something else
+})].join('_')+(layout.name?'&n='+b64(layout.name):'');
+// a layout name without control characters and halves of emoji, at most 60 long
+const neat=v=>String(v).replace(/[\p{Cc}\p{Zl}\p{Zp}]+/gu,' ').trim().slice(0,60).replace(/\p{Cs}/gu,'').trim();
+// both readers return {stays, name}, checked, or null when the text is something else
 const listed=l=>{const v=l.map(fix);return v.length&&v.length<=MAXS&&v.every((s,i)=>s&&s.l&&s.l===l[i].l&&s.t.length===l[i].t.length)?v:null};
 function unpack(text){
   if(typeof text!=='string')return null;
-  const m=/(?:^|#p=)(1(?:_[0-9a-z.-]+)+)$/.exec(text.trim());if(!m)return null;
-  return listed(m[1].split('_').slice(1).map(g=>{
+  const m=/(?:^|#p=)(1(?:_[0-9a-z.-]+)+)(?:&n=([\w-]+))?$/.exec(text.trim());if(!m)return null;
+  let name='';try{name=neat(unb64(m[2]||''))}catch(e){return null}
+  const list=listed(m[1].split('_').slice(1).map(g=>{
     const[n,p,l,fl,...r]=g.split('.').map(v=>{const x=parseInt(v,36);return x.toString(36)===v?x:NaN}),t=[];
     if(!int(fl,0,7)||r.length%2||r.length>2*MAXT)return null;
     for(let i=0;i+1<r.length;i+=2)t.push({a:p+LO+r[i],b:p+LO+r[i]+r[i+1]});
     return{n,p:p+LO,l,fl:!!(fl&1),fr:!!(fl&2),c:!!(fl&4),t};
   }));
+  return list&&{stays:list,name};
 }
 function readFile(text){
   let v;try{v=JSON.parse(text)}catch(e){return unpack(text)}
-  if(v?.format!=='never-overstay'||v.version!==1||!Array.isArray(v.stays))return null;
+  if(v?.format!=='never-overstay'||v.version!==1||!Array.isArray(v.stays)||!['string','undefined'].includes(typeof v.name))return null;
   const d=x=>{const r=typeof x==='string'?Date.parse(x)/D:NaN;return Number.isInteger(r)&&iso(r)===x?r:NaN};
-  return listed(v.stays.map(s=>{
+  const list=listed(v.stays.map(s=>{
     if(!s)return null;
     const {locked={},outOfCountry:t=[],travelDaysCountAsInCountry:c=true}=s;
     if(!locked||typeof locked!=='object'||Array.isArray(locked)||!Array.isArray(t)||t.length>MAXT)return null;
     const {enter:fl=false,leave:fr=false}=locked,p=d(s.enter);
     return [fl,fr,c].every(x=>typeof x==='boolean')?{n:s.targetDays,p,l:d(s.leave)-p+1,fl,fr,c,t:t.map(t=>({a:d(t?.from),b:d(t?.to)}))}:null;
   }));
+  return list&&{stays:list,name:neat(v.name||'')};
 }
 // inside Claude a page cannot start a download itself and has to ask the app
 let saver=null;const hosted=!!window.claude?.use;
@@ -806,6 +822,7 @@ const cantSave='Layouts cannot be saved in this browser. Export your stays to a 
 // opens a dialog and waits for its answer; closing it in any other way gives ''
 const answer=d=>new Promise(ok=>{d.returnValue='';d.addEventListener('close',()=>ok(d.returnValue),{once:true});show(d)});
 $('yes').onclick=()=>$('ask').close('yes');$('no').onclick=()=>$('ask').close('no');
+$('over').onclick=()=>$('dup').close('over');$('both').onclick=()=>$('dup').close('both');
 
 // one action at a time, so a second click or a slow save cannot mix up two layouts. It starts once nothing moves
 let acting=false;
@@ -826,6 +843,7 @@ async function leave(){
   const a=await answer($('ask'));
   return a==='no'||a==='yes'&&await save();
 }
+const newId=()=>Date.now().toString(36)+Math.random().toString(36).slice(2,8);
 let names=[];
 async function save(){
   let{id,name}=layout;
@@ -837,14 +855,14 @@ async function save(){
       $('nm').value=`${md(a)}${p.y===q.y?'':', '+p.y} to ${md(z)}, ${q.y}`;
       const got=answer($('name'));if(newer)tell(`“${name}” was changed in another tab. Save this one under a new name.`);$('nm').focus();$('nm').select();
       if(await got!=='ok')return false;
-      name=$('nm').value.trim();id=Date.now().toString(36)+Math.random().toString(36).slice(2,8);
+      name=neat($('nm').value);id=newId();
     }
     const base=current(),at=Date.now();await db('readwrite',s=>s.put({id,name,at,stays:JSON.parse(base)}));
     setLayout(id,name,base,at);navigator.storage?.persist?.().catch(()=>{});return true;
   }catch(e){$('lerr').textContent=cantSave;return false}
 }
 $('nmok').onclick=()=>{
-  const v=$('nm').value.trim();
+  const v=neat($('nm').value);
   if(!v)tell('Give the layout a name.');else if(names.includes(v.toLowerCase()))tell('There is already a layout with this name.');else{$('name').close('ok');return}
   $('nm').focus();
 };
@@ -884,17 +902,40 @@ $('layouts').onclick=()=>{$('lback').hidden=true;show($('lays'));listLayouts()};
 
 /* Import */
 let incoming=null,cam=null,ct=0;
-function offer(list,why){
-  stopCam();incoming=list;$('pick').hidden=!!list;$('found').hidden=!list;
+function offer(got,why){
+  const list=got&&got.stays;
+  stopCam();incoming=got;$('pick').hidden=!!list;$('found').hidden=!list;
   if(!list){tell(why);return}
   tell('');
+  $('found-t').textContent=got.name;$('found-t').hidden=!got.name;$('swap').textContent=got.name?'Save and open':'Replace my stays';
   $('found').querySelector('ul').innerHTML=list.map((s,i)=>`<li><b>Stay ${i+1}</b><span>${full(s.p)} to ${full(s.p+(s.l||s.n)-1)}${s.t.length?`, ${num(s.t.length,'time')} out`:''}</span></li>`).join('');
   $('join').hidden=stays.length+list.length>MAXS;
 }
 function openImport(){incoming=null;$('pick').hidden=false;$('found').hidden=true;show($('inp'))}
 $('import').onclick=openImport;
-$('swap').onclick=act(async()=>{const l=incoming;$('inp').close();if(await leave())put(l)});
-$('join').onclick=()=>{ready=false;for(const o of incoming)insert(o);done()};
+// an import with a name is saved under that name right away; without one it is a draft
+$('swap').onclick=act(async()=>{
+  const{stays:l,name}=incoming;$('inp').close();if(!await leave())return;
+  l.sort((x,y)=>x.p-y.p);if(!name){put(l);return}
+  try{
+    // the same stays, whatever the order of the time out in them
+    const plain=v=>JSON.stringify(v.map(fix).map(s=>({...s,t:s.t.sort((x,y)=>x.a-y.a||x.b-y.b)})));
+    let id=newId(),as=name;
+    for(let asked=null;;){
+      const all=await saved(),find=n=>all.find(x=>x.name.toLowerCase()===n.toLowerCase()),old=find(name);
+      if(!old)break;
+      if(plain(old.stays)===plain(l)){put(old.stays.map(fix),old.id,old.name,old.at);return}
+      // ask again when another tab saved it while the question was open
+      if(asked?.a==='over'&&asked.at===old.at){id=old.id;as=old.name;break}
+      if(asked?.a==='both'){for(let i=2;find(as);i++)as=neat(name.slice(0,54))+` (${i})`;break}
+      $('dup-t').textContent=`You already have a layout called “${old.name}”`;
+      const a=await answer($('dup'));if(!a)return;
+      asked={a,at:old.at};
+    }
+    const at=Date.now();await db('readwrite',s=>s.put({id,name:as,at,stays:l.map(fix)}));put(l,id,as,at);
+  }catch(e){put(l);$('lerr').textContent=cantSave}
+});
+$('join').onclick=()=>{ready=false;for(const o of incoming.stays)insert(o);done()};
 function done(){gone=null;$('undo').hidden=true;active=stays[0];ready=true;overview();$('inp').close();arrange()}
 $('file').onchange=async e=>{
   const f=e.target.files[0];if(!f)return;
