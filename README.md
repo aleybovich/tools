@@ -9,7 +9,8 @@ lists them all.
   shapes, snap and weld, export SVG or PNG. Nothing is uploaded.
 - [Never overstay](never-overstay/) - stay calculator: plan one or more stays of up
   to 90 (or any number of) days by sliding a calendar, lock either end, add time
-  out of the country, and see the days left or overstayed. Import and export by
+  out of the country, and see the days left or overstayed. Save several layouts in
+  the browser (IndexedDB); unsaved work is kept as a draft. Import and export by
   QR code or file. Works offline after the first visit and makes no calls to
   other sites. When a file listed in its `sw.js` changes, bump `CACHE` there.
 

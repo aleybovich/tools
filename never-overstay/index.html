@@ -103,6 +103,21 @@ canvas:focus-visible{outline-offset:-3px}
 .dt input{position:absolute;inset:0;width:100%;height:100%;opacity:0;border:0;padding:0;font-size:16px;cursor:pointer}
 .dt input::-webkit-calendar-picker-indicator{position:absolute;inset:0;width:100%;height:100%;margin:0;padding:0;cursor:pointer}
 .all{margin:28px 0 20px;gap:8px 28px;justify-content:space-between}
+.lay{margin-bottom:14px;flex-wrap:nowrap}
+#layouts{display:flex;align-items:center;gap:8px;flex:0 1 auto;font-weight:800}
+#lname{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+#layouts svg{flex:none;width:14px;height:14px;fill:none;stroke:currentColor;stroke-width:2.2;stroke-linecap:round;stroke-linejoin:round}
+#draft{flex:none;padding:2px 8px;border-radius:6px;background:#ffd75e;color:#16181d;font-size:14px;font-weight:600}
+#keep{flex:none;margin-left:auto}#fresh{flex:none}
+button:disabled{opacity:.5;cursor:default}
+#lerr{margin:0 0 14px;color:light-dark(#b3261e,#ff8a80)}#lerr:empty{display:none}
+.dh h2{flex:1}.dh{flex-wrap:nowrap}
+#lays ul{margin:0;padding:0;list-style:none}
+#lays li{display:flex;gap:8px;align-items:center;margin-bottom:8px}
+#lays li .go{flex:1;height:auto;min-height:52px;padding:8px 14px;text-align:left;overflow-wrap:anywhere}
+#lays li .go span{display:block;font-weight:400;font-size:15px;opacity:.75}
+#name label{display:block;font-weight:600}
+#nm{display:block;width:100%;height:48px;margin-top:6px;padding:0 12px;font:inherit;color:inherit;background:none;border:1.5px solid var(--line);border-radius:8px}
 #tot{margin:0 0 16px}
 #tot b{font-weight:800}
 #mon{display:grid;grid-template-columns:repeat(auto-fill,minmax(min(100%,250px),1fr));gap:32px 36px}
@@ -122,7 +137,7 @@ canvas:focus-visible{outline-offset:-3px}
 .g .now{text-decoration:underline;text-decoration-thickness:2px;text-underline-offset:4px}
 @media(max-width:800px){.pre{display:none}}
 @media(max-width:560px){.top{flex-wrap:wrap}.top .row:not(.pre){order:1;flex-basis:100%}}
-@media(max-width:680px){main{padding-inline:max(10px,env(safe-area-inset-left,0px)) max(10px,env(safe-area-inset-right,0px))}h1{margin-left:4px}#tot{margin-inline:4px}header{padding-right:4px}.top{padding-inline:14px}.trips .ln{gap:0 12px}.trips .dt i{display:none}.sum{padding-inline:14px}.res{padding-inline:14px}}
+@media(max-width:680px){main{padding-inline:max(10px,env(safe-area-inset-left,0px)) max(10px,env(safe-area-inset-right,0px))}h1{margin-left:4px}#tot,#lerr{margin-inline:4px}header{padding-right:4px}.top{padding-inline:14px}.trips .ln{gap:0 12px}.trips .dt i{display:none}.sum{padding-inline:14px}.res{padding-inline:14px}}
 </style>
 </head>
 <body>
@@ -130,6 +145,11 @@ canvas:focus-visible{outline-offset:-3px}
 <header class="row"><h1>Never overstay</h1>
   <button id="import" class="sq io2" aria-label="Import" title="Import"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M8.5 9H6.8A1.8 1.8 0 0 0 5 10.8v8.4A1.8 1.8 0 0 0 6.8 21h10.4a1.8 1.8 0 0 0 1.8-1.8v-8.4A1.8 1.8 0 0 0 17.2 9h-1.7M12 2.8V15M8.2 11.4 12 15.2l3.8-3.8"/></svg></button>
   <button id="export" class="sq io2" aria-label="Export" title="Export"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M8.5 9H6.8A1.8 1.8 0 0 0 5 10.8v8.4A1.8 1.8 0 0 0 6.8 21h10.4a1.8 1.8 0 0 0 1.8-1.8v-8.4A1.8 1.8 0 0 0 17.2 9h-1.7M12 15V2.8M8.2 6.4 12 2.6l3.8 3.8"/></svg></button></header>
+<div class="row lay">
+  <button id="layouts" aria-haspopup="dialog" title="Saved layouts"><span id="lname"></span><svg viewBox="0 0 16 16" aria-hidden="true"><path d="M3 6l5 5 5-5"/></svg></button><span id="draft">Draft</span>
+  <button id="keep">Save</button><button id="fresh">New</button>
+</div>
+<p id="lerr" role="status"></p>
 <p id="tot"></p>
 <div id="stays"></div>
 <div class="row"><button id="more">+ Add another stay</button><button id="undo" class="txt" hidden></button></div>
@@ -153,6 +173,25 @@ canvas:focus-visible{outline-offset:-3px}
     <label class="big"><input type="file" id="file" accept=".json,application/json">Open a file</label>
   </div>
   <div id="found" hidden><ul></ul><button id="swap" class="big main">Replace my stays</button><button id="join" class="big">Add to my stays</button></div>
+  <p class="msg" role="status"></p>
+</dialog>
+
+<dialog id="lays" aria-labelledby="lays-t">
+  <div class="row dh"><h2 id="lays-t">Saved layouts</h2><button class="sq cx" aria-label="Close"><svg viewBox="0 0 16 16" aria-hidden="true"><path d="M3 3l10 10M13 3L3 13"/></svg></button></div>
+  <ul></ul>
+  <button id="lback" class="txt" hidden></button>
+  <p class="msg" role="status"></p>
+</dialog>
+<dialog id="name" aria-labelledby="name-t">
+  <div class="row dh"><h2 id="name-t">Save layout</h2><button class="sq cx" aria-label="Close"><svg viewBox="0 0 16 16" aria-hidden="true"><path d="M3 3l10 10M13 3L3 13"/></svg></button></div>
+  <label>Name<input id="nm" type="text" maxlength="60" autocomplete="off" enterkeyhint="done"></label>
+  <button id="nmok" class="big main">Save</button>
+  <p class="msg" role="status"></p>
+</dialog>
+<dialog id="ask" aria-labelledby="ask-t">
+  <div class="row dh"><h2 id="ask-t">Do you want to save the current draft?</h2><button class="sq cx" aria-label="Close"><svg viewBox="0 0 16 16" aria-hidden="true"><path d="M3 3l10 10M13 3L3 13"/></svg></button></div>
+  <button id="yes" class="big main">Yes, save it</button>
+  <button id="no" class="big">No, discard it</button>
   <p class="msg" role="status"></p>
 </dialog>
 
@@ -520,7 +559,7 @@ function Stay(o){
   q('.xs').onclick=e=>{const x=e.target.closest('.x');if(x)drop(x.dataset.i)};
   q('.back').onclick=()=>{if(!lost.length)return;trips.push(...lost.slice(0,MAXT-trips.length));lost=[];settle();rows();refresh();q('.add').focus({preventScroll:true})};
 
-  const self={el,draw,busy:()=>!!drag||goal!==pos,slideTo:d=>go(d,()=>tidy('slide')),first,last,isOut,refresh,
+  const self={el,draw,busy:()=>!!drag||goal!==pos,slideTo:d=>go(d,()=>tidy('slide')),rest:()=>tidy('trip'),first,last,isOut,refresh,
     get trips(){return trips},get count(){return count},
     data:()=>({n,p:first(),fl:fixL,fr:fixR,l:len,c:count,t:trips.map(t=>({a:t.a,b:t.b}))}),
     label(i,many){name='Stay '+(i+1);q('h2').textContent=name;q('.del').hidden=i===0;q('.del').setAttribute('aria-label','Delete '+name.toLowerCase());el.setAttribute('aria-label',name);cv.setAttribute('aria-label',name+' on the calendar. Arrow keys move one day, Page Up and Page Down move a week')},
@@ -547,7 +586,8 @@ function overview(){
   }
   const days=[...map.keys()].sort((x,y)=>x-y),inn=days.filter(d=>map.get(d)!=='out');
   totals(inn);months(map,edge,days);arrangeLater();
-  try{localStorage.setItem('stays',JSON.stringify(stays.map(s=>s.data())))}catch(e){}
+  bar();
+  try{localStorage.setItem('stays',current())}catch(e){$('lerr').textContent='This browser is not keeping your changes. Export them to a file.'}
 }
 function totals(inn){
   const el=$('tot'),h=el.offsetHeight;
@@ -730,6 +770,105 @@ $('save').onclick=async()=>{
   setTimeout(()=>URL.revokeObjectURL(a.href),1e4);tell('Exported');
 };
 
+/* Layouts. What is on the page is a draft until it is saved: it is kept in localStorage on every change, as before.
+   Saved layouts are in IndexedDB. layout: the saved one the draft came from (no id: none) and its stays at that time. */
+// at: when that one was saved, to notice a newer save from another tab
+let layout={id:'',name:'',base:'',at:0};
+const current=()=>JSON.stringify(stays.map(s=>s.data())),dirty=()=>current()!==layout.base;
+function bar(){
+  const d=!layout.id||dirty();
+  $('lname').textContent=layout.name||'New layout';$('draft').hidden=!d;$('keep').disabled=!d;$('keep').textContent=d?'Save':'Saved';
+}
+function setLayout(id,name,base,at=0){
+  layout={id,name,base,at};try{localStorage.setItem('layout',JSON.stringify(layout))}catch(e){}
+  $('lerr').textContent='';bar();
+}
+// one connection per use: phones drop idle ones
+async function db(mode,f){
+  const c=await new Promise((ok,no)=>{const r=indexedDB.open('never-overstay',1);r.onupgradeneeded=()=>r.result.createObjectStore('layouts',{keyPath:'id'});r.onsuccess=()=>ok(r.result);r.onerror=()=>no(r.error)});
+  try{return await new Promise((ok,no)=>{const t=c.transaction('layouts',mode),q=f(t.objectStore('layouts'));t.oncomplete=()=>ok(q.result);t.onabort=()=>no(t.error)})}finally{c.close()}
+}
+const saved=async()=>(await db('readonly',s=>s.getAll())).sort((x,y)=>y.at-x.at);
+const cantSave='Layouts cannot be saved in this browser. Export your stays to a file instead.';
+// opens a dialog and waits for its answer; closing it in any other way gives ''
+const answer=d=>new Promise(ok=>{d.returnValue='';d.addEventListener('close',()=>ok(d.returnValue),{once:true});show(d)});
+$('yes').onclick=()=>$('ask').close('yes');$('no').onclick=()=>$('ask').close('no');
+
+// one action at a time, so a second click or a slow save cannot mix up two layouts. It starts once nothing moves
+let acting=false;
+const act=f=>async()=>{
+  if(acting)return;acting=true;
+  try{for(let i=0;i<40&&stays.some(s=>s.busy());i++)await new Promise(ok=>setTimeout(ok,30));stays.forEach(s=>s.rest());await f()}finally{acting=false}
+};
+
+// put other stays on the page; without a saved layout they are a new draft
+function put(list,id='',name='',at=0){
+  ready=false;for(const s of stays.splice(0)){s.stop();s.el.remove()}
+  for(const o of list)insert(o);
+  done();setLayout(id,name,id?current():'',at);
+}
+// true when the draft may go: nothing to save, saved now, or given up
+async function leave(){
+  if(!dirty())return true;
+  const a=await answer($('ask'));
+  return a==='no'||a==='yes'&&await save();
+}
+let names=[];
+async function save(){
+  let{id,name}=layout;
+  try{
+    const all=await saved(),newer=all.some(l=>l.id===id&&l.at!==layout.at);
+    if(!id||newer){
+      names=all.map(l=>l.name.toLowerCase());
+      const a=stays[0].first(),z=Math.max(...stays.map(s=>s.last())),p=P(a),q=P(z);
+      $('nm').value=`${md(a)}${p.y===q.y?'':', '+p.y} to ${md(z)}, ${q.y}`;
+      const got=answer($('name'));if(newer)tell(`“${name}” was changed in another tab. Save this one under a new name.`);$('nm').focus();$('nm').select();
+      if(await got!=='ok')return false;
+      name=$('nm').value.trim();id=Date.now().toString(36)+Math.random().toString(36).slice(2,8);
+    }
+    const base=current(),at=Date.now();await db('readwrite',s=>s.put({id,name,at,stays:JSON.parse(base)}));
+    setLayout(id,name,base,at);navigator.storage?.persist?.().catch(()=>{});return true;
+  }catch(e){$('lerr').textContent=cantSave;return false}
+}
+$('nmok').onclick=()=>{
+  const v=$('nm').value.trim();
+  if(!v)tell('Give the layout a name.');else if(names.includes(v.toLowerCase()))tell('There is already a layout with this name.');else{$('name').close('ok');return}
+  $('nm').focus();
+};
+$('nm').onkeydown=e=>{if(e.key==='Enter'&&!e.isComposing){e.preventDefault();$('nmok').click()}};
+$('keep').onclick=act(save);
+$('fresh').onclick=act(async()=>{if(await leave()){put(blank());setLayout('','',current());scrollTo(0,0)}});
+
+let binned=null;
+async function listLayouts(){
+  const ul=$('lays').querySelector('ul');let all=[];
+  try{all=await saved()}catch(e){ul.textContent='';tell(cantSave);return}
+  tell(all.length?'':'No saved layouts yet.');
+  ul.replaceChildren(...all.map(l=>{
+    const li=document.createElement('li'),go=document.createElement('button'),sum=document.createElement('span'),x=$('tpl').content.querySelector('.del').cloneNode(true);
+    const st=(Array.isArray(l.stays)?l.stays:[]).map(fix).filter(Boolean),z=Math.max(...st.map(s=>s.p+s.l-1));
+    go.className='go';go.textContent=l.name;go.setAttribute('aria-pressed',l.id===layout.id);
+    sum.textContent=st.length?`${num(st.length,'stay')}, ${md(st[0].p)}, ${P(st[0].p).y} to ${md(z)}, ${P(z).y}`:'Cannot be read';go.append(sum);go.disabled=!st.length;
+    go.onclick=act(async()=>{$('lays').close();if(l.id===layout.id&&l.at===layout.at&&!dirty())return;if(!await leave())return;
+      // read again: the draft just saved may be this very layout
+      const v=await db('readonly',s=>s.get(l.id)).catch(()=>null);if(v){put(v.stays.map(fix).filter(Boolean),v.id,v.name,v.at);scrollTo(0,0)}});
+    x.title='Delete this layout';x.setAttribute('aria-label','Delete '+l.name);
+    x.onclick=act(async()=>{
+      try{await db('readwrite',s=>s.delete(l.id))}catch(e){tell(cantSave);return}
+      // deleting the one on the page leaves its stays there as a draft
+      binned={l,was:l.id===layout.id?layout:null};if(binned.was)setLayout('','','');
+      await listLayouts();$('lback').textContent='Undo delete of '+l.name;$('lback').hidden=false;$('lback').focus();
+    });
+    li.append(go,x);return li;
+  }));
+}
+$('lback').onclick=act(async()=>{
+  const{l,was}=binned;try{await db('readwrite',s=>s.put(l))}catch(e){tell(cantSave);return}
+  if(was&&!layout.id)setLayout(was.id,was.name,was.base,was.at);
+  $('lback').hidden=true;await listLayouts();$('lays').querySelector('.cx').focus();
+});
+$('layouts').onclick=()=>{$('lback').hidden=true;show($('lays'));listLayouts()};
+
 /* Import */
 let incoming=null,cam=null,ct=0;
 function offer(list,why){
@@ -741,11 +880,7 @@ function offer(list,why){
 }
 function openImport(){incoming=null;$('pick').hidden=false;$('found').hidden=true;show($('inp'))}
 $('import').onclick=openImport;
-$('swap').onclick=()=>{
-  ready=false;for(const s of stays.splice(0)){s.stop();s.el.remove()}
-  for(const o of incoming)insert(o);
-  done();
-};
+$('swap').onclick=act(async()=>{const l=incoming;$('inp').close();if(await leave())put(l)});
 $('join').onclick=()=>{ready=false;for(const o of incoming)insert(o);done()};
 function done(){gone=null;$('undo').hidden=true;active=stays[0];ready=true;overview();$('inp').close();arrange()}
 $('file').onchange=async e=>{
@@ -798,13 +933,16 @@ function fromLink(){
 addEventListener('hashchange',fromLink);
 
 /* Saved stays, or the single range saved by the older version of this page */
+const blank=()=>{const y=now.getFullYear(),t=day(y,2,1);return[{n:90,p:t>=today?t:day(y+1,2,1),fl:false,fr:false,l:90,c:true,t:[]}]};
+let isNew=false;
 function load(){
   try{const v=JSON.parse(localStorage.getItem('stays')||'null');if(Array.isArray(v)){const l=v.map(fix).filter(Boolean).slice(0,MAXS);if(l.length)return l}}catch(e){}
   try{const s=JSON.parse(localStorage.getItem('bracket')||'null'),v=fix(s);if(v){v.c=!v.t.length||s.t.some(t=>t.c!==false);return[v]}}catch(e){}
-  const y=now.getFullYear(),t=day(y,2,1);
-  return[{n:90,p:t>=today?t:day(y+1,2,1),fl:false,fr:false,l:90,c:true,t:[]}];
+  isNew=true;return blank();
 }
 for(const o of load().sort((x,y)=>x.p-y.p))insert(o);
+try{const v=JSON.parse(localStorage.getItem('layout')||'null');if(v&&['id','name','base'].every(k=>typeof v[k]==='string'))layout={...v,at:+v.at||0}}catch(e){}
+if(isNew)setLayout('','',current());
 active=stays[0];ready=true;overview();fromLink();
 const redraw=()=>stays.forEach(s=>s.draw());
 matchMedia('(prefers-color-scheme:dark)').addEventListener('change',redraw);
